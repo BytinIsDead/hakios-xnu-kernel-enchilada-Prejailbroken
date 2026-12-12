@@ -33,6 +33,10 @@ on:
         description: 'Download the IPSW in HAKIOS_IPSW_URL and take the loader identity from it'
         type: boolean
         default: false
+      rom:
+        description: 'Download the OnePlus 6 ROM in HAKIOS_ROM_URL, take the A630 firmware out of it and build with the GPU'
+        type: boolean
+        default: false
   push:
     branches: [enchilada-xnu]
     paths-ignore: ['**.md', 'docs/**']
@@ -110,8 +114,58 @@ jobs:
           fi
           ls -d "$THEOS/sdks/iPhoneOS16.5.sdk" "$THEOS/toolchain/linux/iphone/bin/ld"
 
+      # The a630 driver includes the GPU's GMU, SQE and ZAP firmware as C arrays, and those bytes are a phone
+      # vendor's; the driver pins the revision it was written against (size and SHA-256, drivers/gpu/hakios.a630.alpha09*).
+      # So they are made here only when a run asks for it, from the ROM whose URL is in the repository secret
+      # HAKIOS_ROM_URL (a vendor.img, or a ROM zip with one, or a ROM zip with payload.bin). A firmware of another
+      # revision is reported and the build goes on without the GPU (continue-on-error: a bad ROM breaks nothing).
+      - name: The GPU firmware, when asked for (HAKIOS_ROM_URL)
+        continue-on-error: true
+        env:
+          ROM_URL: ${{ secrets.HAKIOS_ROM_URL }}
+          WANT: ${{ inputs.rom }}
+        run: |
+          set -eu
+          if [ "$WANT" != "true" ]; then
+            echo '"rom" is not ticked: no firmware, and the GPU stays out of the kernel'
+            exit 0
+          fi
+          if [ -z "${ROM_URL:-}" ]; then
+            echo '::warning::"rom" is ticked but the repository secret HAKIOS_ROM_URL is empty: the GPU stays out'
+            exit 0
+          fi
+          curl -fL --retry 3 --retry-delay 5 -C - -o "$RUNNER_TEMP/rom" "$ROM_URL"
+          ls -l "$RUNNER_TEMP/rom"
+          img=$RUNNER_TEMP/rom
+          if file "$RUNNER_TEMP/rom" | grep -qi 'zip archive'; then
+            if unzip -o -q "$RUNNER_TEMP/rom" vendor.img -d "$RUNNER_TEMP" 2>/dev/null; then
+              img=$RUNNER_TEMP/vendor.img
+            elif unzip -l "$RUNNER_TEMP/rom" | grep -q 'payload.bin'; then
+              echo 'a payload.bin ROM: payload-dumper-go takes the vendor partition out of it'
+              go install github.com/ssut/payload-dumper-go@latest
+              "$(go env GOPATH)/bin/payload-dumper-go" -o "$RUNNER_TEMP" -p vendor "$RUNNER_TEMP/rom"
+              img=$(ls "$RUNNER_TEMP"/vendor*.img | head -1)
+            fi
+          fi
+          if [ ! -f "$img" ]; then
+            echo '::warning::no vendor image in what was downloaded: the GPU stays out'
+            exit 0
+          fi
+          # exit 0 only when the three files are the revision the driver checks for; then the kernel is built with A630
+          if python3 tools/a630-fw.py --vendor "$img" --write; then
+            echo "A630=1" >> "$GITHUB_ENV"
+            echo 'the firmware matches: the kernel is built with the Adreno 630'
+          else
+            echo '::warning::that firmware is not the revision the a630 driver checks for: the GPU stays out'
+          fi
+
       - name: The phone's configuration (.config)
-        run: make ${DEVICE}_defconfig FRAGMENTS=nogpu
+        run: |
+          if [ -n "${A630:-}" ]; then
+            make ${DEVICE}_defconfig            # with the GPU: the firmware above
+          else
+            make ${DEVICE}_defconfig FRAGMENTS=nogpu
+          fi
 
       - name: Apple's XNU tree with this port on top (xnu/apply.sh)
         run: xnu/apply.sh
