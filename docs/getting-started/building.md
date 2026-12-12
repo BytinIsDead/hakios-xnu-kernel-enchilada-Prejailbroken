@@ -35,6 +35,17 @@ python3 tools/drivers-check.py      # drivers/map and drivers/*/conf agree
 
 A driver you edit in `drivers/` goes into the tree by itself on the next `make kernel`.
 
+## On GitHub's machines
+
+Without the machine for it, GitHub's runners build the kernel: [`.github/workflows/build.yml`](../../.github/workflows/build.yml).
+Actions tab → **build** → **Run workflow** (or push to the branch it names). It runs `make enchilada_defconfig` and
+`make kernel` on an Ubuntu x86-64 runner, and the run keeps the result as the artifact **hakios-kernel**: open the run,
+Actions' artifacts, download it. That is the same file `make kernel` leaves at the top of the tree, so put it there and
+`xl` takes it.
+
+The loader is not built there: `xnuloader/mkidentity.sh` wants the device tree of your own IPSW. Another phone: change
+`DEVICE` at the top of the workflow to its directory under `devices/`.
+
 ## The loader
 
 ```sh

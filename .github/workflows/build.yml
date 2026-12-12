@@ -1,0 +1,134 @@
+# The kernel, built on GitHub's machines: no toolchain of your own, no theos, no 16 GB of RAM.
+#
+# Run it from the Actions tab (build -> Run workflow), or push to the branch below. When it is done the
+# run has the kernel as an artifact: open the run, "Artifacts", download "hakios-kernel". That file is
+# what `make kernel` puts at the top of the tree (prebuilt/hakios-kernel's place), so `xl` and the other
+# tools take it as they take a local build.
+#
+# It does on the runner what `make enchilada_defconfig` and `make kernel` do on a Linux machine
+# (docs/getting-started/building.md): xnu/apply.sh fetches Apple's xnu-8796.121.2 and lays this port on
+# top; xnu-deps/setup.sh makes mig, csh, unifdef and the SDK; then XNU builds.
+#
+# Not built here: the loader (xnuloader/build.sh). It needs xnuloader/identity.h, which xnuloader/mkidentity.sh
+# makes from the device tree of your own IPSW, and that is not in the repository.
+#
+# Another phone: change DEVICE below to its directory under devices/ (the name of its NAME_defconfig).
+name: build
+
+on:
+  workflow_dispatch:          # Actions tab -> build -> Run workflow
+  push:
+    branches: [enchilada-xnu]
+    paths-ignore: ['**.md', 'docs/**']
+
+permissions:
+  contents: read
+
+# a push while a build runs replaces it rather than queueing behind it
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVICE: enchilada
+  # the runner has 4 cores; the kernel build wants about 2 GB of memory per job
+  JOBS: 4
+
+jobs:
+  kernel:
+    name: 'kernel, ${{ github.event.repository.default_branch }} at ${{ github.sha }}'
+    runs-on: ubuntu-22.04         # a known base; ubuntu-latest works too
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      # the SDK, the toolchain and the build take about 8 GB, and the runner starts with images it does not need
+      - name: Free the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          df -h /
+
+      # what xnu-deps/setup.sh asks for (its header lists them) plus what the host tools of SETUP/ need
+      - name: The host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld flex bison m4 autoconf automake libtool \
+            libncurses-dev libtinfo6 libxml2 zip rsync xz-utils
+
+      # theos is about 1.5 GB of toolchain and SDK: kept between runs, and laid down only when it is missing
+      - name: theos, its Linux toolchain and the iPhoneOS 16.5 SDK (kept between runs)
+        uses: actions/cache@v4
+        with:
+          path: ~/theos
+          key: theos-${{ runner.os }}-${{ runner.arch }}-16.5-v1
+
+      # what the theos installer does on Linux, without its prompts: the cctools (ld64 and its companions)
+      - name: Install theos with its cctools linker
+        run: |
+          set -eu
+          THEOS=$HOME/theos
+          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/ld" ]; then
+            echo "installing theos and its Linux toolchain"
+            git clone -q --depth 1 https://github.com/theos/theos.git "$THEOS"
+            mkdir -p "$THEOS/toolchain"
+            curl -fsSL --retry 3 \
+              "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-$(uname -m).tar.xz" |
+              tar -xJ -C "$THEOS/toolchain/"
+            test -x "$THEOS/toolchain/linux/iphone/bin/ld"
+          fi
+
+      # the installer fetches the newest SDK; the kernel is built against 16.5, as Darwin userland 16.5 is
+      - name: The iPhoneOS 16.5 SDK
+        run: |
+          set -eu
+          THEOS=$HOME/theos
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk/usr/include" ]; then
+            echo "fetching the iPhoneOS 16.5 SDK (about 220 MB)"
+            git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
+            git -C "$RUNNER_TEMP/theos-sdks" sparse-checkout set iPhoneOS16.5.sdk
+            mkdir -p "$THEOS/sdks"
+            mv "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          fi
+          ls -d "$THEOS/sdks/iPhoneOS16.5.sdk" "$THEOS/toolchain/linux/iphone/bin/ld"
+
+      - name: The phone's configuration (.config)
+        run: make ${DEVICE}_defconfig
+
+      - name: Apple's XNU tree with this port on top (xnu/apply.sh)
+        run: xnu/apply.sh
+
+      - name: "The build's dependencies: mig, csh, unifdef, the SDK's links (xnu-deps/setup.sh)"
+        run: xnu-deps/setup.sh
+
+      # tools/make-kernel.sh: the drivers into the tree, the .config's choice of them, the build, and the
+      # result judged by what failed (XNU's own last kext symbol-set steps always fail on this machine
+      # configuration); then the kernel is copied to hakios-kernel
+      - name: Build the kernel
+        run: make kernel JOBS=$JOBS
+
+      - name: What was built
+        run: |
+          set -eu
+          test -s hakios-kernel
+          ls -l hakios-kernel
+          file hakios-kernel
+          "$HOME/theos/toolchain/linux/iphone/bin/otool" -hv hakios-kernel | head -5
+
+      - name: The kernel (download it from the run's page)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakios-kernel
+          path: hakios-kernel
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: What was written, when the build failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            xnu-build.log
+            xnu-deps/*.log
+          if-no-files-found: ignore
