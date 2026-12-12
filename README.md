@@ -9,7 +9,7 @@ Android.
 
 **Documentation:** [docs/](docs/index.md), and the site, [hackios-web.vercel.app](https://hackios-web.vercel.app).
 
-**News, 27 November 2026:** iOS now boots on the OnePlus 6 (128/8). With working multitouch, volume and power buttons, an with partial GPU aceleration.
+**News, 10 December 2026:** iOS now boots on the OnePlus 6 (128/8). With working multitouch, volume and power buttons, an with partial GPU aceleration.
 (It's only with OpenGL and it has artifacts in iOS)
 [Metal on the Adreno](docs/reference/metal.md),
 [the measurements](docs/reference/metal-measurements.md).
