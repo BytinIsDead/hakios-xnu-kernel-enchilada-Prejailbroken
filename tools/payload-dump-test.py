@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Test tools/payload-dump.py: a payload made here, byte for byte, in a file and inside a zip.
 
-The sample is the format a full OTA has: the CrAU header, a protobuf manifest with one PartitionUpdate per partition
-(name, new size and sha256, operations with destination extents), and the operation data after it. Its three kinds of
-operation are the ones a real OnePlus 6 ROM has (REPLACE, REPLACE_XZ, ZERO) plus bzip2 (an older OTA) and an
-operation with two extents (the case payload-dumper-go fixed in 2.1.0). The expected image is built here in Python,
-so every byte is checked, not just the length.
+The sample is the format a full OTA has: the CrAU header, the metadata signature's length and the signature, the
+manifest (one PartitionUpdate per partition: its name, its new size and sha256, and its operations with destination
+extents), and the operation data after it. Its operations are the ones a real OnePlus 6 ROM has (REPLACE, REPLACE_XZ,
+ZERO) plus bzip2 (an older OTA), DISCARD, and one operation with two destination extents (the case payload-dumper-go
+fixed in 2.1.0). The expected images are built here in Python, so every byte is checked, not just the length.
+
+The header's offsets are checked as bytes too: a builder and a reader that both drift are a test that passes and a tool
+that fails, which is exactly what the first version of this tool did. `payload-dumper-go` 2.1.0 reads these same
+samples and writes identical images.
 
     tools/payload-dump-test.py            # the tests
     tools/payload-dump-test.py --write D  # also leave sample payload.bin and sample.zip in D, to try by hand
@@ -46,8 +50,8 @@ def f_bytes(number, data):
     return vint(number << 3 | 2) + vint(len(data)) + data
 
 
-def sample():
-    """(payload bytes, the expected vendor image, the expected boot image), a full OTA's shape."""
+def sample(signature=b""):
+    """(payload bytes, {partition: expected image}), a full OTA's shape."""
     data = bytearray()
 
     def blob(payload_bytes):
@@ -55,47 +59,51 @@ def sample():
         data.extend(payload_bytes)
         return at, len(payload_bytes)
 
-    # vendor: 6 blocks. block 0 zeros, 1-2 xz, 3 and 5 one operation with two extents, 4 zeros again.
+    # vendor: 6 blocks. block 0 zeros, 1-2 xz, 3 and 5 one operation with two extents, 4 discarded (zeros).
     vendor = bytearray(BLOCK * 6)
     vendor[BLOCK * 1:BLOCK * 3] = b"X" * (BLOCK * 2)
     vendor[BLOCK * 3:BLOCK * 4] = b"A" * BLOCK
     vendor[BLOCK * 5:BLOCK * 6] = b"B" * BLOCK
     xz_at, xz_len = blob(lzma.compress(b"X" * (BLOCK * 2)))
     two_at, two_len = blob(b"A" * BLOCK + b"B" * BLOCK)
-    vendor_hash = hashlib.sha256(bytes(vendor)).digest()
 
     # boot: one block of bzip2
     boot = bytearray(b"boot!" + b"\0" * (BLOCK - 5))
     bz_at, bz_len = blob(bz2.compress(bytes(boot)))
-    boot_hash = hashlib.sha256(bytes(boot)).digest()
 
-    def partition(name, size, digest, operations):
+    # scratch: nothing but DISCARD
+    scratch = bytearray(BLOCK * 2)
+
+    def partition(name, image, operations, digest=None):
         out = f_bytes(1, name.encode())
-        out += f_bytes(7, f_int(1, size) + f_bytes(2, digest))     # new_partition_info
+        out += f_bytes(7, f_int(1, len(image)) + f_bytes(2, digest or hashlib.sha256(bytes(image)).digest()))
         for op_type, (offset, length), extents in operations:
             one = f_int(1, op_type)                                 # InstallOperation: type 1
             if offset is not None:
                 one += f_int(2, offset) + f_int(3, length)          # data_offset 2, data_length 3
             for start, blocks in extents:
                 one += f_bytes(6, f_int(1, start) + f_int(2, blocks))   # dst_extents 6
-            out += f_bytes(8, one)                                  # operations
+            out += f_bytes(8, one)                                  # operations 8
         return out
 
-    vendor_part = partition("vendor", len(vendor), vendor_hash, [
+    manifest = f_int(3, BLOCK)                                      # block_size 3
+    manifest += f_bytes(13, partition("vendor", vendor, [
         (6, (None, 0), [(0, 1)]),                                   # ZERO
         (8, (xz_at, xz_len), [(1, 2)]),                             # REPLACE_XZ
         (0, (two_at, two_len), [(3, 1), (5, 1)]),                   # REPLACE, two extents
         (7, (None, 0), [(4, 1)]),                                   # DISCARD
-    ])
-    boot_part = partition("boot", len(boot), boot_hash, [
+    ]))
+    manifest += f_bytes(13, partition("boot", boot, [
         (1, (bz_at, bz_len), [(0, 1)]),                             # REPLACE_BZ
-    ])
+    ]))
+    manifest += f_bytes(13, partition("scratch", scratch, [
+        (7, (None, 0), [(0, 2)]),                                   # DISCARD only
+    ]))
 
-    # header, the metadata signature's length (0: no signature), the manifest, the data (Android's own order)
-    manifest = f_int(3, BLOCK) + f_bytes(13, vendor_part) + f_bytes(13, boot_part)
-    payload = b"CrAU" + struct.pack(">Q", 2) + struct.pack(">Q", len(manifest)) + struct.pack(">I", 0) + manifest
+    payload = b"CrAU" + struct.pack(">Q", 2) + struct.pack(">Q", len(manifest))
+    payload += struct.pack(">I", len(signature)) + manifest + signature
     payload += bytes(data)
-    return payload, bytes(vendor), bytes(boot)
+    return payload, {"vendor": bytes(vendor), "boot": bytes(boot), "scratch": bytes(scratch)}
 
 
 def run(*args):
@@ -120,36 +128,58 @@ def main(argv):
 
     work = tempfile.mkdtemp(prefix="payload-dump-test.")
     try:
-        payload, vendor, boot = sample()
+        payload, images = sample()
+        signed, signed_images = sample(b"0123456789abcdef")
+
+        # the header as bytes: the version at 4, the manifest's length at 12, the signature's length at 20, the
+        # manifest at 24 and its first field the block size (3). A reader that disagrees with Android's own offsets
+        # fails here, not on the phone.
+        check(payload[0:4] == b"CrAU", "the magic is CrAU")
+        check(struct.unpack(">Q", payload[4:12])[0] == 2, "the major version is 2")
+        manifest_len = struct.unpack(">Q", payload[12:20])[0]
+        check(struct.unpack(">I", payload[20:24])[0] == 0, "the signature's length sits at 20 (0 here)")
+        check(payload[24] == 3 << 3, "the manifest starts at 24, and its first field is the block size")
+        check(struct.unpack(">I", signed[20:24])[0] == 16, "a payload with a signature says 16 at 20")
+        check(b"0123456789abcdef" not in signed[24:24 + manifest_len],
+              "the manifest comes before the signature, not after it")
+
         raw = os.path.join(work, "payload.bin")
         with open(raw, "wb") as f:
             f.write(payload)
-        in_zip = os.path.join(work, "rom.zip")
-        zipfile.ZipFile(in_zip, "w", zipfile.ZIP_DEFLATED).writestr("payload.bin", payload)
-        flat_zip = os.path.join(work, "flat.zip")           # stored, as an OTA keeps it
-        with zipfile.ZipFile(flat_zip, "w", zipfile.ZIP_STORED) as z:
+        signed_raw = os.path.join(work, "signed.bin")
+        with open(signed_raw, "wb") as f:
+            f.write(signed)
+        stored = os.path.join(work, "stored.zip")
+        with zipfile.ZipFile(stored, "w", zipfile.ZIP_STORED) as z:
             z.writestr("payload.bin", payload)
+        deflated = os.path.join(work, "deflated.zip")
+        with zipfile.ZipFile(deflated, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("payload.bin", payload)
+        no_payload = os.path.join(work, "no-payload.zip")
+        with zipfile.ZipFile(no_payload, "w") as z:
+            z.writestr("vendor.img", b"PK is a zip")
         out = os.path.join(work, "out")
 
         result = run("-l", raw)
         check(result.returncode == 0, "the list of a payload reads", result)
-        check("vendor" in result.stdout and "boot" in result.stdout, "the list names both partitions", result)
+        check(all(name in result.stdout for name in images), "the list names every partition", result)
 
-        result = run("-p", "vendor", "-o", out, raw)
-        check(result.returncode == 0, "vendor comes out of payload.bin", result)
-        check(open(os.path.join(out, "vendor.img"), "rb").read() == vendor, "vendor's bytes are the expected ones")
-
-        for archive in (flat_zip, in_zip):
-            shutil.rmtree(os.path.join(work, "out"), ignore_errors=True)
-            result = run("-p", "vendor,boot", "-o", out, archive)
-            check(result.returncode == 0, "the partitions come out of %s" % os.path.basename(archive), result)
-            check(open(os.path.join(out, "vendor.img"), "rb").read() == vendor,
-                  "vendor's bytes in %s are the expected ones" % os.path.basename(archive))
-            check(open(os.path.join(out, "boot.img"), "rb").read() == boot,
-                  "boot's bytes in %s are the expected ones" % os.path.basename(archive))
+        for source, expected in ((raw, images), (signed_raw, signed_images), (stored, images), (deflated, images)):
+            shutil.rmtree(out, ignore_errors=True)
+            result = run("-p", "vendor,boot,scratch", "-o", out, source)
+            check(result.returncode == 0, "every partition comes out of %s" % os.path.basename(source), result)
+            for name, image in expected.items():
+                with open(os.path.join(out, name + ".img"), "rb") as f:
+                    got = f.read()
+                check(got == image, "%s's bytes from %s are the expected ones" % (name, os.path.basename(source)))
+            check(not [f for f in os.listdir(out) if f.endswith(".part")], "no .part file is left behind")
 
         result = run("-p", "system", raw)
         check(result.returncode == 2 and "no system" in result.stderr, "a partition that is not there says so", result)
+        result = run("-p", "system", stored)
+        check(result.returncode == 2 and "no system" in result.stderr, "the same inside a zip", result)
+        result = run("-l", no_payload)
+        check(result.returncode == 1 and "payload.bin" in result.stderr, "a zip without a payload.bin says so", result)
 
         result = run(raw)
         check(result.returncode == 2 and "-p NAME" in result.stderr, "no -p and no -l is a mistake that says so", result)
@@ -160,14 +190,15 @@ def main(argv):
         result = run("-l", cut)
         check(result.returncode == 1 and "manifest" in result.stderr, "a payload cut short says so", result)
 
-        wrong = os.path.join(work, "wrong.bin")
-        with open(wrong, "wb") as f:
+        not_payload = os.path.join(work, "nothing.bin")
+        with open(not_payload, "wb") as f:
             f.write(b"PK\x03\x04not really")
-        result = run("-l", wrong)
+        result = run("-l", not_payload)
         check(result.returncode == 1 and "CrAU" in result.stderr, "a file that is not a payload says so", result)
 
         # a delta OTA: SOURCE_COPY has no data of its own, and needs the phone's images
-        delta_manifest = f_int(3, BLOCK) + f_bytes(13, f_bytes(1, b"vendor") + f_bytes(8, f_int(1, 4) + f_bytes(6, f_int(1, 0) + f_int(2, 1))))
+        delta_manifest = f_int(3, BLOCK) + f_bytes(13, f_bytes(1, b"vendor") + f_bytes(8, f_int(1, 4) +
+                                                                                    f_bytes(6, f_int(1, 0) + f_int(2, 1))))
         delta = b"CrAU" + struct.pack(">Q", 2) + struct.pack(">Q", len(delta_manifest)) + struct.pack(">I", 0) + delta_manifest
         path = os.path.join(work, "delta.bin")
         with open(path, "wb") as f:
@@ -176,11 +207,19 @@ def main(argv):
         check(result.returncode == 2 and "delta" in result.stderr and "SOURCE_COPY" in result.stderr,
               "a delta OTA says it needs the full ROM", result)
 
-        result = run("-p", "vendor", "-o", out, raw)
-        check(result.returncode == 0, "and the good file still works after the failures", result)
+        # a manifest hash that does not match the bytes written: no image is left, only a message
+        wrong_hash = bytearray(payload.replace(hashlib.sha256(images["vendor"]).digest(), b"\0" * 32, 1))
+        bad = os.path.join(work, "bad-hash.bin")
+        with open(bad, "wb") as f:
+            f.write(wrong_hash)
+        shutil.rmtree(out, ignore_errors=True)
+        result = run("-p", "vendor", "-o", out, bad)
+        check(result.returncode == 1 and "sha256" in result.stderr, "a hash mismatch says so", result)
+        check(not os.path.exists(os.path.join(out, "vendor.img")), "a hash mismatch leaves no vendor.img")
+        check(not [f for f in os.listdir(out) if f.endswith(".part")], "a hash mismatch leaves no .part file")
 
         if keep:
-            for name in (raw, in_zip, flat_zip):
+            for name in (raw, signed_raw, stored):
                 shutil.copy(name, os.path.join(keep, os.path.basename(name)))
             print("payload-dump-test: the samples are in %s" % keep)
         print("payload-dump-test: all tests pass")

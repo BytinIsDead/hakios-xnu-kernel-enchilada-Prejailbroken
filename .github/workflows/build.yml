@@ -78,6 +78,11 @@ jobs:
             build-essential clang lld flex bison m4 autoconf automake libtool \
             libncurses-dev libtinfo6 libxml2 zip rsync xz-utils uuid-dev
 
+      # the tool the ROM path below uses, on a payload made in the test itself: a second, if that ever stops agreeing
+      # with Android's layout, this says so before the kernel is built
+      - name: 'The tool the ROM path uses: an OTA payload is read as Android lays it out'
+        run: python3 tools/payload-dump-test.py
+
       # theos is about 1.5 GB of toolchain and SDK: kept between runs, and laid down only when it is missing
       - name: theos, its Linux toolchain and the iPhoneOS 16.5 SDK (kept between runs)
         uses: actions/cache@v4
@@ -120,6 +125,7 @@ jobs:
       # HAKIOS_ROM_URL (a vendor.img, or a ROM zip with one, or a ROM zip with payload.bin). A firmware of another
       # revision is reported and the build goes on without the GPU (continue-on-error: a bad ROM breaks nothing).
       - name: The GPU firmware, when asked for (HAKIOS_ROM_URL)
+        id: firmware
         continue-on-error: true
         env:
           ROM_URL: ${{ secrets.HAKIOS_ROM_URL }}
@@ -205,10 +211,18 @@ jobs:
             xnu-deps/*.log
           if-no-files-found: ignore
 
+      # "rom" ticked is a person asking for the GPU: a ROM that gave none fails the run, after the kernel is safely in
+      # the artifacts above (the firmware step itself goes on, so a bad ROM still leaves a kernel to download).
+      - name: The GPU that "rom" was ticked for, when it did not come out (this fails the run)
+        if: always() && steps.firmware.outcome == 'failure'
+        run: |
+          echo '::error::"rom" is ticked and no A630 firmware was written, so the kernel in this run has no GPU. The firmware step above says which part failed. On your machine, tools/a630-fw.py --rom ROM.zip --write says the same thing, without the download.'
+          exit 1
+
       # the end of the log as an annotation of the run: a reader who cannot open the job's log (no account, a
       # tool) still sees where it stopped. Tildes stand for the line breaks of the log.
       - name: Where it stopped, as an annotation of the run
-        if: failure()
+        if: failure() && steps.firmware.outcome != 'failure'
         run: |
           # the first errors of the build: the end of a long log is past them, and the artifact has the whole log
           for f in xnu-deps/exporthdrs.log kernel-build.log xnu-build.log; do

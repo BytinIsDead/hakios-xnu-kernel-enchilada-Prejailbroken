@@ -285,6 +285,23 @@ def extract(payload, part, out_path):
                           "it needs those images (the full ROM has a REPLACE-only payload)" % (part.name, first.where()))
     block = payload.block_size
     digest = hashlib.sha256()
+    part_path = out_path + ".part"       # written, checked, and only then given its name: a failure leaves no image
+    try:
+        _extract_into(payload, part, part_path, block, digest)
+        if part.size is not None and os.path.getsize(part_path) != part.size:
+            raise PayloadError("%s: %s is %d bytes, but the manifest says %d"
+                               % (part.name, out_path, os.path.getsize(part_path), part.size))
+        if part.hash and digest.digest() != part.hash:
+            raise PayloadError("%s: its sha256 does not match the manifest's (%s, wanted %s): the file is damaged"
+                               % (part.name, digest.hexdigest()[:16], part.hash.hex()))
+        os.replace(part_path, out_path)
+    finally:
+        if os.path.exists(part_path):
+            os.remove(part_path)
+    return digest.hexdigest()
+
+
+def _extract_into(payload, part, out_path, block, digest):
     with open(out_path, "wb") as out:
         for op in part.operations:
             who = part.name
@@ -313,16 +330,9 @@ def extract(payload, part, out_path):
         size = part.bytes_out(block)
         out.truncate(size)
         out.flush()
-        with open(out_path, "rb") as again:
-            for chunk in iter(lambda: again.read(1 << 20), b""):
-                digest.update(chunk)
-    if part.size is not None and os.path.getsize(out_path) != part.size:
-        raise PayloadError("%s: %s is %d bytes, but the manifest says %d"
-                           % (part.name, out_path, os.path.getsize(out_path), part.size))
-    if part.hash and digest.digest() != part.hash:
-        raise PayloadError("%s: its sha256 does not match the manifest's (%s, wanted %s): the file is damaged"
-                           % (part.name, digest.hexdigest()[:16], part.hash.hex()))
-    return digest.hexdigest()
+    with open(out_path, "rb") as again:
+        for chunk in iter(lambda: again.read(1 << 20), b""):
+            digest.update(chunk)
 
 
 def main(argv):

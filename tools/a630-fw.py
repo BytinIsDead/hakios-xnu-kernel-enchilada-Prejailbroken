@@ -82,11 +82,12 @@ def sha256(path):
     return h.hexdigest()
 
 
-def from_vendor(image):
+def from_vendor(image, work):
     """The three files out of a vendor image, with debugfs (e2fsprogs; no root and no mount needed)."""
     if not shutil.which("debugfs"):
         return None, "debugfs is not installed (e2fsprogs: apt-get install e2fsprogs)"
-    out = tempfile.mkdtemp(prefix="a630-fw.")
+    out = os.path.join(work, "firmware")            # work is the caller's: one directory, removed at the end
+    os.makedirs(out, exist_ok=True)
     missing = []
     for key, (name, _inc, _symbol, _guard) in FILES.items():
         for directory in VENDOR_DIRS:
@@ -113,7 +114,7 @@ def is_ext4(path):
         return False
 
 
-def vendor_from_rom(path):
+def vendor_from_rom(path, work):
     """A vendor image out of what a ROM URL gives: a zip's vendor.img, the vendor partition of its payload.bin, or an image."""
     if is_ext4(path):
         return path, None
@@ -122,8 +123,7 @@ def vendor_from_rom(path):
             names = z.namelist()
             inside = next((n for n in names if os.path.basename(n) == "vendor.img"), None)
             if inside:
-                out = tempfile.mkdtemp(prefix="a630-rom.")
-                dst = os.path.join(out, "vendor.img")
+                dst = os.path.join(work, "vendor-from-zip.img")
                 with z.open(inside) as src, open(dst, "wb") as f:
                     shutil.copyfileobj(src, f, 1 << 20)
                 print("a630-fw: %s -> %s" % (inside, dst))
@@ -132,7 +132,8 @@ def vendor_from_rom(path):
                 return None, ("%s is a zip with no vendor.img and no payload.bin (its first entries: %s)"
                               % (os.path.basename(path), ", ".join(names[:8]) or "nothing"))
     # a payload.bin, or the zip that holds one: tools/payload-dump.py reads either
-    out = tempfile.mkdtemp(prefix="a630-rom.")
+    out = os.path.join(work, "rom")
+    os.makedirs(out, exist_ok=True)
     done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "payload-dump.py"),
                            "-p", "vendor", "-o", out, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           universal_newlines=True)
@@ -174,7 +175,14 @@ def main(argv):
     ap.add_argument("--write", action="store_true", help="write drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc")
     ap.add_argument("--force", action="store_true", help="write them even for another revision (the driver will refuse it)")
     args = ap.parse_args(argv[1:])
+    work = tempfile.mkdtemp(prefix="a630-fw.")      # whatever is taken out of a ROM goes here, and goes away after
+    try:
+        return run(args, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
+
+def run(args, work):
     given = [name for name, value in (("--dir", args.dir), ("--vendor", args.vendor), ("--rom", args.rom)) if value]
     if len(given) != 1:
         print("a630-fw: give one of --dir, --vendor, --rom%s" % ("" if not given else " (not %s)" % " and ".join(given)),
@@ -184,12 +192,16 @@ def main(argv):
     missing = []
     vendor = args.vendor
     if args.rom:
-        vendor, trouble = vendor_from_rom(args.rom)
+        vendor, trouble = vendor_from_rom(args.rom, work)
         if vendor is None:
             print("a630-fw: %s" % trouble, file=sys.stderr)
             return 1
     if vendor:
-        source, missing = from_vendor(vendor)
+        if not is_ext4(vendor):
+            print("a630-fw: %s is not an ext4 filesystem, so debugfs cannot read it: give the ROM's full OTA zip or its "
+                  "vendor.img, not a raw or compressed image of another kind" % os.path.basename(vendor), file=sys.stderr)
+            return 1
+        source, missing = from_vendor(vendor, work)
         if source is None:
             print("a630-fw: %s" % missing, file=sys.stderr)
             return 1
