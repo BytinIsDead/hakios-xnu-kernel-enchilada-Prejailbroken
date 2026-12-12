@@ -151,6 +151,13 @@ jobs:
       - name: Where it stopped, as an annotation of the run
         if: failure()
         run: |
-          tail -c 3000 xnu-deps/setup1.log xnu-deps/setup2.log xnu-deps/exporthdrs.log \
-            xnu-deps/mig-build.log xnu-deps/tcsh-build.log kernel-build.log xnu-build.log 2>/dev/null |
-            tr '\n' '~' | sed 's/^/::error::/'
+          for f in xnu-deps/exporthdrs.log xnu-deps/setup1.log xnu-deps/setup2.log \
+                   xnu-deps/mig-build.log xnu-deps/tcsh-build.log kernel-build.log xnu-build.log; do
+            [ -f "$f" ] || continue
+            echo "::error::==> $f <== $(tail -c 12000 "$f" | tr '\n' '~')"
+          done
+          # the first errors, which the end of a long log may be past
+          for f in xnu-deps/exporthdrs.log kernel-build.log xnu-build.log; do
+            [ -f "$f" ] || continue
+            echo "::error::first of $f: $(grep -i -m 6 -e 'error' "$f" | tr '\n' '~')"
+          done
