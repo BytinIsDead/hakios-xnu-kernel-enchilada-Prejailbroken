@@ -14,6 +14,12 @@ Android.
 [Metal on the Adreno](docs/reference/metal.md),
 [the measurements](docs/reference/metal-measurements.md).
 
+<img width="2448" height="3264" alt="SGCAM_20261212_121940990" src="https://github.com/user-attachments/assets/4bb5fb3c-7994-41a5-8d58-0da782870f79" />
+<img width="2448" height="3264" alt="SGCAM_20261212_121955074" src="https://github.com/user-attachments/assets/2cdf8b09-3def-4e47-a3f2-4250e0b2e57c" />
+<img width="2448" height="3264" alt="SGCAM_20261212_122006907" src="https://github.com/user-attachments/assets/fbebf077-95b9-46ad-a50c-938d8c865669" />
+
+
+
 Start with [Getting started](docs/getting-started/index.md), [On the phone](docs/getting-started/phone.md) or
 [Port a device](docs/porting/index.md). What works, part by part: [the documentation's front page](docs/index.md#what-works).
 
