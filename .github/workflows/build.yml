@@ -10,9 +10,9 @@
 # top; xnu-deps/setup.sh makes mig, csh, unifdef and the SDK; then XNU builds.
 #
 # Not built here: the loader (xnuloader/build.sh). It needs xnuloader/identity.h, which xnuloader/mkidentity.sh
-# makes from the device tree of your own IPSW, and that is not in the repository. Nor is the Adreno 630 backend
-# (CONFIG_HAKIOS_A630, off through configs/no-a630.config): it includes GPU firmware bytes that only your own
-# phone has (drivers/map's "local" lines), so this builds the rest of the phone: touch, buttons, UFS, GPUSERVICE.
+# makes from the device tree of your own IPSW, and that is not in the repository. Nor is the GPU: the Adreno 630
+# backend and GPUSERVICE are off through configs/nogpu.config, because that driver includes GPU firmware bytes that
+# only your own phone has (drivers/map's "local" lines). This builds the rest of the phone: touch, buttons, UFS.
 #
 # Another phone: change DEVICE below to its directory under devices/ (the name of its NAME_defconfig).
 name: build
@@ -97,7 +97,7 @@ jobs:
           ls -d "$THEOS/sdks/iPhoneOS16.5.sdk" "$THEOS/toolchain/linux/iphone/bin/ld"
 
       - name: The phone's configuration (.config)
-        run: make ${DEVICE}_defconfig FRAGMENTS=no-a630
+        run: make ${DEVICE}_defconfig FRAGMENTS=nogpu
 
       - name: Apple's XNU tree with this port on top (xnu/apply.sh)
         run: xnu/apply.sh
