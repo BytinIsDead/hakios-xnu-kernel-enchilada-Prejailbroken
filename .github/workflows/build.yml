@@ -151,5 +151,6 @@ jobs:
       - name: Where it stopped, as an annotation of the run
         if: failure()
         run: |
-          tail -c 3000 xnu-deps/setup1.log xnu-deps/setup2.log kernel-build.log xnu-build.log 2>/dev/null |
+          tail -c 3000 xnu-deps/setup1.log xnu-deps/setup2.log xnu-deps/exporthdrs.log \
+            xnu-deps/mig-build.log xnu-deps/tcsh-build.log kernel-build.log xnu-build.log 2>/dev/null |
             tr '\n' '~' | sed 's/^/::error::/'
