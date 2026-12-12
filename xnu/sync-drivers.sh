@@ -10,10 +10,15 @@ TREE=${1:-${XNU_SRC:-$HERE/../xnu-src/xnu-8796.121.2}}
 [ -d "$TREE" ] || { echo "sync-drivers: no kernel tree at $TREE (xnu/apply.sh makes it)" >&2; exit 1; }
 [ -f "$HERE/../drivers/map" ] || { echo "sync-drivers: no drivers/map" >&2; exit 1; }
 copied=0
-while read -r sub tree _; do
+while read -r sub tree how _; do
 	case "$sub" in ''|'#'*) continue ;; esac
 	src="$HERE/../drivers/$sub/$(basename "$tree")"
-	[ -f "$src" ] || { echo "sync-drivers: drivers/$sub/$(basename "$tree") is in drivers/map but missing" >&2; exit 1; }
+	# "local" in drivers/map's third column: the builder's own file, not in the repository (firmware from their own phone)
+	if [ ! -f "$src" ]; then
+		[ "$how" = local ] && continue
+		echo "sync-drivers: drivers/$sub/$(basename "$tree") is in drivers/map but missing" >&2
+		exit 1
+	fi
 	if [ ! -e "$TREE/$tree" ] || { [ "$src" -nt "$TREE/$tree" ] && ! cmp -s "$src" "$TREE/$tree"; }; then
 		mkdir -p "$(dirname "$TREE/$tree")"
 		cp -p "$src" "$TREE/$tree"
