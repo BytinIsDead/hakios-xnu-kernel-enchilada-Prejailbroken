@@ -1,6 +1,11 @@
 # Which subsystem directory each driver of the kernel lives in, and where it goes in Apple's XNU tree.
 #
-#   <subsystem>  <path in the XNU tree>
+#   <subsystem>  <path in the XNU tree>  [local]
+#
+# "local" is a file the repository does not carry: the builder's own, here firmware bytes from their own phone
+# (the Adreno 630's GMU, SQE and ZAP firmware; docs/porting/enchilada-ios16-build-and-boot.md). xnu/apply.sh skips
+# a missing one with a note and tools/drivers-check.py does not ask for it; a configuration that builds the driver
+# that needs it stops at the missing file, which is the answer wanted there.
 #
 # The repository file is drivers/<subsystem>/<file name>. xnu/apply.sh copies each of them to its path in the tree,
 # xnu/export.sh copies them back, tools/drivers-check.py (and CI) checks that this list and the directories agree.
@@ -97,6 +102,6 @@ gpu      bsd/dev/hakios.a630.beta-memory.h
 gpu      bsd/dev/hakios.a630.beta-service.inc
 gpu      bsd/dev/hakios.a630.beta.inc
 gpu      bsd/dev/hakios.a630.c
-gpu      bsd/dev/hakios.a630.gmu.inc
-gpu      bsd/dev/hakios.a630.sqe.inc
-gpu      bsd/dev/hakios.a630.zap.inc
+gpu      bsd/dev/hakios.a630.gmu.inc  local
+gpu      bsd/dev/hakios.a630.sqe.inc  local
+gpu      bsd/dev/hakios.a630.zap.inc  local

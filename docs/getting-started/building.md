@@ -43,8 +43,12 @@ Actions tab → **build** → **Run workflow** (or push to the branch it names).
 Actions' artifacts, download it. That is the same file `make kernel` leaves at the top of the tree, so put it there and
 `xl` takes it.
 
-The loader is not built there: `xnuloader/mkidentity.sh` wants the device tree of your own IPSW. Another phone: change
-`DEVICE` at the top of the workflow to its directory under `devices/`.
+The loader is not built there: `xnuloader/mkidentity.sh` wants the device tree of your own IPSW. The Adreno 630
+backend is off there too (`configs/no-a630.config`): it includes the GPU's GMU, SQE and ZAP firmware as bytes
+(`drivers/gpu/hakios.a630.*.inc`), which are not in the repository, so a build with A630 on needs your own copies
+from your own phone ([the port's notes](../porting/enchilada-ios16-build-and-boot.md)). Everything else of the
+phone's configuration is built. Another phone: change `DEVICE` at the top of the workflow to its directory under
+`devices/`.
 
 ## The loader
 

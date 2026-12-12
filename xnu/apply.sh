@@ -35,11 +35,21 @@ cp -a "$HERE/files/." .
 # the drivers are kept by subsystem (drivers/<subsystem>/), not at their place in Apple's tree: drivers/map says where
 # each one goes, one line per file: "<subsystem> <path in the tree>"
 NDRIVERS=0
-while read -r sub tree _; do
+while read -r sub tree how _; do
 	case "$sub" in ''|'#'*) continue ;; esac
-	[ -f "$HERE/../drivers/$sub/$(basename "$tree")" ] || { echo "apply.sh: drivers/$sub/$(basename "$tree") is in drivers/map but missing" >&2; false; }
+	src=$HERE/../drivers/$sub/$(basename "$tree")
+	if [ ! -f "$src" ]; then
+		# "local" in drivers/map's third column: the builder's own file, not in the repository (firmware bytes
+		# from their own phone). Not a failure here: a configuration that builds the driver needing it says so.
+		if [ "$how" = local ]; then
+			echo "apply.sh: drivers/$sub/$(basename "$tree"): not here (\"local\" in drivers/map: your own copy)" >&2
+			continue
+		fi
+		echo "apply.sh: drivers/$sub/$(basename "$tree") is in drivers/map but missing" >&2
+		false
+	fi
 	mkdir -p "$(dirname "$tree")"
-	cp -p "$HERE/../drivers/$sub/$(basename "$tree")" "$tree"
+	cp -p "$src" "$tree"
 	NDRIVERS=$((NDRIVERS + 1))
 done < "$HERE/../drivers/map"
 # the drivers of the SoC and device repositories checked out (socs/*/drivers/, devices/*/drivers/)

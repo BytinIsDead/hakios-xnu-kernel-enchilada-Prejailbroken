@@ -2,10 +2,11 @@
 """Check that drivers/map and the directories under drivers/ agree.
 
 Rules (each one is a way the layout went wrong while it was being made):
-  - every line of drivers/map is "<subsystem> <path in the XNU tree>", the subsystem is a known one, the path is
-    in bsd/dev/ or iokit/Kernel/ and begins with "hakios.";
+  - every line of drivers/map is "<subsystem> <path in the XNU tree> [local]", the subsystem is a known one, the path
+    is in bsd/dev/ or iokit/Kernel/ and begins with "hakios.", and the only third word is "local" (a file the
+    repository does not carry: firmware from the builder's own phone);
   - no file is listed twice, and no two files share a name (they would sit in one directory under it);
-  - every listed file exists as drivers/<subsystem>/<name>;
+  - every listed file exists as drivers/<subsystem>/<name>, unless it is "local";
   - every file under drivers/<subsystem>/ is listed (README.md excepted): an unlisted file would not reach the kernel;
   - xnu/files/ holds no driver any more (a copy there would be applied over the one in drivers/ or the other way round);
   - drivers/<subsystem>/conf (what the kernel is built with: docs/drivers-config.md) reads, names only files of its own
@@ -22,31 +23,36 @@ TREE_DIRS = ("bsd/dev/", "iokit/Kernel/")
 
 
 def read_map(root):
-    """[(subsystem, tree path)] from drivers/map, and the problems met on the way."""
-    entries, problems = [], []
+    """([(subsystem, tree path)], {local paths}) from drivers/map, and the problems met on the way."""
+    entries, local, problems = [], set(), []
     path = os.path.join(root, "drivers", "map")
     if not os.path.isfile(path):
-        return entries, ["drivers/map does not exist"]
+        return entries, local, ["drivers/map does not exist"]
     with open(path, encoding="utf-8") as f:
         for number, line in enumerate(f, 1):
             text = line.split("#", 1)[0].strip()
             if not text:
                 continue
             parts = text.split()
-            if len(parts) != 2:
-                problems.append("drivers/map:%d: want '<subsystem> <path>', got %r" % (number, text))
+            if len(parts) not in (2, 3):
+                problems.append("drivers/map:%d: want '<subsystem> <path> [local]', got %r" % (number, text))
                 continue
-            sub, tree = parts
+            sub, tree = parts[0], parts[1]
+            if len(parts) == 3:
+                if parts[2] == "local":
+                    local.add(tree)
+                else:
+                    problems.append("drivers/map:%d: %r is not a word this file knows (only 'local')" % (number, parts[2]))
             if sub not in SUBSYSTEMS:
                 problems.append("drivers/map:%d: unknown subsystem %r (known: %s)" % (number, sub, " ".join(sorted(SUBSYSTEMS))))
             if not tree.startswith(TREE_DIRS) or not os.path.basename(tree).startswith("hakios."):
                 problems.append("drivers/map:%d: %r is not a hakios.* file of bsd/dev/ or iokit/Kernel/" % (number, tree))
             entries.append((sub, tree))
-    return entries, problems
+    return entries, local, problems
 
 
 def check(root):
-    entries, problems = read_map(root)
+    entries, local, problems = read_map(root)
     seen_tree, seen_name = {}, {}
     for sub, tree in entries:
         if tree in seen_tree:
@@ -56,7 +62,7 @@ def check(root):
         if name in seen_name and seen_name[name] != tree:
             problems.append("%s and %s have the same name" % (seen_name[name], tree))
         seen_name[name] = tree
-        if not os.path.isfile(os.path.join(root, "drivers", sub, name)):
+        if tree not in local and not os.path.isfile(os.path.join(root, "drivers", sub, name)):
             problems.append("drivers/%s/%s is listed but is not there" % (sub, name))
     listed = {(sub, os.path.basename(tree)) for sub, tree in entries}
     drivers = os.path.join(root, "drivers")
