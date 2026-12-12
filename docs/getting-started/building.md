@@ -45,8 +45,10 @@ Actions' artifacts, download it. That is the same file `make kernel` leaves at t
 
 The loader is built there too, as the artifact **loader.efi**. Its `xnuloader/identity.h` comes from the device tree of
 your own IPSW, and nothing of Apple's is downloaded, so without that header the job builds the placeholder loader (the
-open kernel only). To get the loader that starts Darwin: make the header on your machine with `make loader` once,
-then put its text in the repository secret `HAKIOS_IDENTITY_H` (Settings → Secrets and variables → Actions). The GPU is off
+open kernel only). To get the loader that starts Darwin, either make the header on your machine with `make loader` once and put its
+text in the repository secret `HAKIOS_IDENTITY_H`, or put the URL of an IPSW in the secret `HAKIOS_IPSW_URL` and run
+the workflow with **ipsw** ticked: the job downloads that file with `curl` and takes the identity out of it. Nothing is
+downloaded unless you ask for it, and nothing of the IPSW is committed or kept. The GPU is off
 there too (`configs/nogpu.config`): the Adreno 630 driver includes the GPU's GMU, SQE and ZAP firmware as bytes
 (`drivers/gpu/hakios.a630.*.inc`), which are not in the repository, so a build with A630 on needs your own copies
 from your own phone ([the port's notes](../porting/enchilada-ios16-build-and-boot.md)). Everything else of the

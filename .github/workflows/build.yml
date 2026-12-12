@@ -9,10 +9,12 @@
 # (docs/getting-started/building.md): xnu/apply.sh fetches Apple's xnu-8796.121.2 and lays this port on
 # top; xnu-deps/setup.sh makes mig, csh, unifdef and the SDK; then XNU builds.
 #
-# The loader (xnuloader/build.sh) is the job below. Its xnuloader/identity.h comes from the device tree of your own
-# IPSW (xnuloader/mkidentity.sh), which is not in the repository: without it the loader is the placeholder one, which
-# boots the open kernel only. Put that header in the repository secret HAKIOS_IDENTITY_H and the job writes it out and
-# builds the loader that starts Darwin. Nothing of Apple's is downloaded here, as LEGAL.md says.
+# The loader (xnuloader/build.sh) is the job below. Its xnuloader/identity.h comes from the device tree of an IPSW
+# (xnuloader/mkidentity.sh), which is not in the repository: without it the loader is the placeholder one, which boots
+# the open kernel only. Two ways to get the real one, both of them the person's own supply and never a default:
+#   - the repository secret HAKIOS_IDENTITY_H holds that header (made once with `make loader` on your machine);
+#   - Run workflow with "ipsw" ticked, and the URL of the IPSW in the repository secret HAKIOS_IPSW_URL: the job
+#     curls that file and takes the identity out of it (about 6 GB of the runner's disk; nothing is committed).
 #
 # Not built here: the GPU. The Adreno 630
 # backend and GPUSERVICE are off through configs/nogpu.config, because that driver includes GPU firmware bytes that
@@ -22,7 +24,15 @@
 name: build
 
 on:
-  workflow_dispatch:          # Actions tab -> build -> Run workflow
+  # Actions tab -> build -> Run workflow. "ipsw" downloads the IPSW whose URL is in the repository secret
+  # HAKIOS_IPSW_URL (Settings -> Secrets and variables -> Actions) and takes the loader's identity from it; unticked,
+  # or with no such secret, nothing is downloaded and the loader is the placeholder one.
+  workflow_dispatch:
+    inputs:
+      ipsw:
+        description: 'Download the IPSW in HAKIOS_IPSW_URL and take the loader identity from it'
+        type: boolean
+        default: false
   push:
     branches: [enchilada-xnu]
     paths-ignore: ['**.md', 'docs/**']
@@ -173,29 +183,52 @@ jobs:
   loader:
     name: 'loader, ${{ github.event.repository.default_branch }} at ${{ github.sha }}'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
       - name: The host tools (clang and lld-link)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
+          sudo apt-get install -y --no-install-recommends clang lld curl
 
-      # The identity the kernel is told the phone has (xnuloader/identity.h) comes from the device tree of your own
-      # IPSW, which is not in this repository: LEGAL.md says nothing of Apple's is downloaded for you. So the job builds
-      # the placeholder one, which boots the open kernel and no Darwin user space -- unless the repository secret
-      # HAKIOS_IDENTITY_H holds that header, and then it is written out and the real loader is built.
+      # The IPSW is Apple's, so none is downloaded unless the person running this asks for it by name: the URL lives in
+      # the repository secret HAKIOS_IPSW_URL and the run has to be started with "ipsw" ticked. curl, not wget; -C - so a
+      # cut transfer continues, and about 6 GB of disk.
+      - name: The IPSW, when asked for (HAKIOS_IPSW_URL)
+        env:
+          IPSW_URL: ${{ secrets.HAKIOS_IPSW_URL }}
+          WANT: ${{ inputs.ipsw }}
+        run: |
+          set -eu
+          if [ "$WANT" != "true" ]; then
+            echo "\"ipsw\" is not ticked: nothing is downloaded"
+            exit 0
+          fi
+          if [ -z "${IPSW_URL:-}" ]; then
+            echo "::warning::\"ipsw\" is ticked but the repository secret HAKIOS_IPSW_URL is empty: the placeholder loader is built"
+            exit 0
+          fi
+          curl -fL --retry 3 --retry-delay 5 -C - -o "$RUNNER_TEMP/user.ipsw" "$IPSW_URL"
+          ls -l "$RUNNER_TEMP/user.ipsw"
+          echo "IPSW=$RUNNER_TEMP/user.ipsw" >> "$GITHUB_ENV"
+
+      # The identity the kernel is told the phone has (xnuloader/identity.h) comes from the device tree of an IPSW.
+      # Without the secret HAKIOS_IDENTITY_H and without the download above, it is the placeholder: the open kernel only,
+      # no Darwin user space (LEGAL.md: nothing of Apple's is shipped or downloaded for you).
       - name: The iPhone's identity
         env:
           IDENTITY: ${{ secrets.HAKIOS_IDENTITY_H }}
         run: |
-          if [ -n "$IDENTITY" ]; then
+          if [ -n "${IDENTITY:-}" ]; then
             printf '%s\n' "$IDENTITY" > xnuloader/identity.h
             echo "identity.h from the secret HAKIOS_IDENTITY_H: this loader starts Darwin"
+          elif [ -n "${IPSW:-}" ]; then
+            xnuloader/mkidentity.sh "$IPSW"
+            echo "identity.h from the IPSW this run downloaded: this loader starts Darwin"
           else
             PLACEHOLDER=1 xnuloader/mkidentity.sh
-            echo "no secret HAKIOS_IDENTITY_H: the placeholder loader, the open kernel only"
+            echo "no IPSW and no secret HAKIOS_IDENTITY_H: the placeholder loader, the open kernel only"
           fi
 
       - name: Build the loader
