@@ -1,100 +1,114 @@
 # OnePlus 6, start to finish (short)
 
-This page is the short way: get HakiOS onto a OnePlus 6 and start it. Long version: [On the phone](phone.md), the port's own
-notes: [The port's build and boot notes](../porting/enchilada-ios16-build-and-boot.md).
+This starts **iOS on a OnePlus 6**: the lock screen, the home screen, and touch. It runs from the phone's memory; a
+restart brings Android back. Long version: [On the phone](phone.md). The port's own notes:
+[The port's build and boot notes](../porting/enchilada-ios16-build-and-boot.md).
 
-**What happens to your phone: nothing is installed.** The boot loader, the kernel and the system image are sent into the
-phone's memory. A restart brings Android back. The only thing written is the loader's log, a few KB, to the phone's
-`logdump` partition.
+HakiOS is Darwin's kernel (XNU) with drivers for this phone. The iOS part above it is yours: the project ships nothing
+of Apple's, so you make that image yourself from your own IPSW (step 2). Nothing is installed on the phone, and the only
+thing written is the loader's log, a few KB, to the phone's `logdump` partition.
 
 ## 1. What you need
 
 - OnePlus 6 (`enchilada`), boot loader unlocked.
+- The iOS 16.5 user space of an **iPhone X** (Darwin build `20F66`): an IPSW file you get yourself. Nothing of it is
+  downloaded for you ([Darwin in QEMU](qemu.md#darwin-in-qemu) says how the project uses it).
 - A computer with `adb` and `fastboot` ([platform-tools](https://developer.android.com/tools/releases/platform-tools)).
-- This repository on that computer: `git clone <this repository> && cd <it>`.
-- About 20 minutes.
+- This repository on that computer, and about 30 minutes.
 
-## 2. Get the two files
-
-You need `hakios-kernel` (the kernel) and `loader.efi` (the boot loader).
-
-**Easy way: from GitHub.** Open the repository on GitHub → **Actions** → **build** → the newest green run → scroll to
-**Artifacts** → download **hakios-kernel** and **loader.efi**. Unzip them and put `hakios-kernel` at the top of the
-repository (next to `Makefile`), and `loader.efi` in `xnuloader/`.
-
-**Or build them yourself**, if your computer has the tools: `make enchilada_defconfig FRAGMENTS=nogpu && make kernel`,
-then `make loader-open`. `nogpu` is explained in step 8.
-
-## 3. Get the firmware that starts the loader
-
-HakiOS's U-Boot starts the loader on the phone. Build it once:
+## 2. Make the iOS system image
 
 ```sh
-make u-boot-img          # hakios-u-boot.img
+make unpack IPSW=your.ipsw     # the OS files of your own IPSW into sysimage/
+make images                    # userland/system.apfs (and root.apfs): the iOS image, about 3 GB
 ```
 
-`make u-boot-img` makes one file with U-Boot in it. `xl` (step 5) uses the same file.
+`MODEM=1 SYSTEM=1 make images` puts the modem's firmware into the image as well.
 
-## 4. Plug the phone in
+## 3. Get the kernel and the loader
+
+**From GitHub, the easy way.** Open the repository → **Actions** → **build** → the newest green run → **Artifacts**:
+download **hakios-kernel** and **loader.efi**. Put `hakios-kernel` at the top of the repository (next to `Makefile`),
+and `loader.efi` in `xnuloader/`.
+
+**Or build them** on a Linux machine: `make enchilada_defconfig FRAGMENTS=nogpu && make kernel`, then
+`make loader-open`. (Step 9 says why the GPU is off.)
+
+## 4. Build the firmware that starts the loader
 
 ```sh
-adb devices             # your phone must be listed, and say "device"
+make u-boot-img                # hakios-u-boot.img
 ```
 
-If the list is empty: unlock the phone, and accept the "Allow USB debugging" question on its screen.
-
-## 5. Start it
+## 5. Plug the phone in
 
 ```sh
+adb devices                    # your phone is listed, and says "device"
+```
+
+If the list is empty: unlock the phone, and accept "Allow USB debugging" on its screen.
+
+## 6. Start iOS
+
+```sh
+DEVICE=enchilada ./xl ramdisk userland/system.apfs     # the iOS image into the phone's memory (about 80 s)
 DEVICE=enchilada XL_FIRMWARE=u-boot XL_SECS=600 ./xl run
 ```
 
-`xl run` does four things: it gets the phone into the loader, sends the kernel, starts it, and keeps the phone's log in
-`logs/`. `XL_SECS=600` makes the run last 10 minutes.
+`xl run` gets the phone into the loader, sends the kernel, starts it, and keeps the log in `logs/`. `XL_SECS=600` makes
+the run last 10 minutes.
 
-With the Darwin system image in place (`userland/system.apfs`), send it once per loader session first:
-
-```sh
-DEVICE=enchilada ./xl ramdisk userland/system.apfs
-```
-
-## 6. What you should see
+## 7. What you should see
 
 | When | What |
 |---|---|
-| at once | the phone restarts, and the computer prints the loader coming up |
+| at once | the phone restarts; the computer says the loader is up |
 | a few seconds | text on the phone's screen: the kernel starts |
-| then | the touch screen works, and the buttons wake the phone |
+| in about 30 seconds to 3 minutes | the **iOS lock screen**, then the home screen |
+| from then on | the touch screen works: swipe, open Settings, use Control Center |
 | after `XL_SECS` | the run ends by itself, and the phone goes back to Android |
 
-The screen stays black until Darwin's own screen comes up. The first minute of a run is text only.
+It is **slow**: this kernel has no GPU (step 9), so iOS draws with the processor. Touch input is quick; drawing is not.
 
-## 7. Back to Android
+## 8. Watch the phone on your computer
+
+Like scrcpy: the phone's screen in a window on the computer, refreshed a few times a second. Run this in a second
+terminal during a run:
+
+```sh
+./xl live                      # then open http://127.0.0.1:7777/
+```
+
+`./xl live --open` opens the page for you, `--fps 4` asks for more pictures a second, `--once f.png` saves one. It is a
+viewer only: the phone's own touch screen is the input.
+
+After a run, `./xl recording` makes a video of the screen if the run had `rec_secs=N` in `XL_CMDLINE`; `./xl screenshot`
+saves one picture (`logs/screen.png`).
+
+## 9. Why this kernel has no GPU, and how to add it
+
+The Adreno 630 driver includes the GPU's firmware as bytes, and the driver pins one exact revision of it (a size and a
+SHA-256). Those bytes are a phone vendor's along with the ROM they come from, so the GitHub build turns the GPU off
+(`FRAGMENTS=nogpu`). Two ways to build with it:
+
+- **Your own phone's firmware**, if you have it: `tools/a630-fw.py --vendor vendor.img --write` makes the three includes
+  and says whether they are the revision the driver checks for.
+- **A ROM's `vendor.img`** in the workflow: **Run workflow** with **rom** ticked and the URL of a OnePlus 6 ROM in the
+  repository secret `HAKIOS_ROM_URL`. The job takes the three files out of it and builds with the GPU only if they match.
+
+## 10. Back to Android
 
 ```sh
 ./xl reboot
 ```
 
-A long press of the power button (about 15 seconds) also works, if the phone is stuck in the loader.
+A long press of the power button (about 15 seconds) also works.
 
-## 8. What this build has, and what it has not
-
-The GitHub build turns the GPU off (`FRAGMENTS=nogpu`), because the Adreno 630 driver includes GPU firmware as bytes that
-only a phone has. To build with the GPU, put your own `drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc` in place, or give the
-workflow a ROM: **Run workflow** with **rom** ticked, and the URL of a OnePlus 6 ROM in the repository secret
-`HAKIOS_ROM_URL`. The job takes the three files out of that ROM's `vendor.img` and builds with the GPU — if they are the
-revision the driver checks for. A phone's own firmware is the safest source: `tools/a630-fw.py --vendor vendor.img --write`
-does the same on your machine.
-
-To boot the iOS interface you also need the Darwin user space (`userland/system.apfs`), which you make yourself from your
-own IPSW ([Darwin in QEMU](qemu.md#darwin-in-qemu)), and the phone's own firmware.
-
-## 9. When something goes wrong
+## 11. When something goes wrong
 
 | What you see | What to do |
 |---|---|
-| `xl` says it waits for the phone | run the same command again; check step 4 |
-| the loader comes up, then nothing | `./xl log` shows the kernel's last words; the whole run is in `logs/` |
-| the phone stays on a black screen for minutes | normal at the start of a run; `./xl screenshot` saves what the screen holds |
-| the phone gets hot | short runs: `XL_SECS=120` |
-| `make doctor` | lists what this computer and this phone are missing, and what to install |
+| `xl` says it waits for the phone | run the same command again; check step 5 |
+| no lock screen after 5 minutes | `./xl log` and the run's log in `logs/`; `./xl screenshot` saves what the screen has |
+| the phone gets hot | shorter runs: `XL_SECS=120` |
+| `make doctor` | lists what this computer and this phone are missing |
