@@ -100,14 +100,24 @@ jobs:
       - name: Apple's XNU tree with this port on top (xnu/apply.sh)
         run: xnu/apply.sh
 
-      - name: "The build's dependencies: mig, csh, unifdef, the SDK's links (xnu-deps/setup.sh)"
-        run: xnu-deps/setup.sh
+      # xnu-deps/setup.sh in its two stages, each with its own log: mig and csh are built here.
+      - name: "The build's dependencies, stage 1: sources, host tools, the SDK's links"
+        run: |
+          set -o pipefail
+          xnu-deps/setup.sh --stage1 2>&1 | tee xnu-deps/setup1.log
+
+      - name: "The build's dependencies, stage 2: the two libraries built on the kernel's headers"
+        run: |
+          set -o pipefail
+          xnu-deps/setup.sh --stage2 2>&1 | tee xnu-deps/setup2.log
 
       # tools/make-kernel.sh: the drivers into the tree, the .config's choice of them, the build, and the
       # result judged by what failed (XNU's own last kext symbol-set steps always fail on this machine
       # configuration); then the kernel is copied to hakios-kernel
       - name: Build the kernel
-        run: make kernel JOBS=$JOBS
+        run: |
+          set -o pipefail
+          make kernel JOBS=$JOBS 2>&1 | tee kernel-build.log
 
       - name: What was built
         run: |
@@ -132,5 +142,14 @@ jobs:
           name: build-log
           path: |
             xnu-build.log
+            kernel-build.log
             xnu-deps/*.log
           if-no-files-found: ignore
+
+      # the end of the log as an annotation of the run: a reader who cannot open the job's log (no account, a
+      # tool) still sees where it stopped. Tildes stand for the line breaks of the log.
+      - name: Where it stopped, as an annotation of the run
+        if: failure()
+        run: |
+          tail -c 3000 xnu-deps/setup1.log xnu-deps/setup2.log kernel-build.log xnu-build.log 2>/dev/null |
+            tr '\n' '~' | sed 's/^/::error::/'
