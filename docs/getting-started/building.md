@@ -38,10 +38,14 @@ A driver you edit in `drivers/` goes into the tree by itself on the next `make k
 ## On GitHub's machines
 
 Without the machine for it, GitHub's runners build the kernel: [`.github/workflows/build.yml`](../../.github/workflows/build.yml).
-Actions tab → **build** → **Run workflow** (or push to the branch it names). It runs `make enchilada_defconfig` and
-`make kernel` on an Ubuntu x86-64 runner, and the run keeps the result as the artifact **hakios-kernel**: open the run,
-Actions' artifacts, download it. That is the same file `make kernel` leaves at the top of the tree, so put it there and
-`xl` takes it.
+Actions tab → **build** → **Run workflow** (or push to the branch it names). It runs `make enchilada_defconfig FRAGMENTS=nogpu`,
+`xnu/apply.sh`, both stages of `xnu-deps/setup.sh` and `make kernel` on an Ubuntu 24.04 runner, and the run keeps the
+result as the artifact **hakios-kernel**: open the run, Actions' artifacts, download it. That is the same file `make
+kernel` leaves at the top of the tree, so put it there and `xl` takes it.
+
+Two boxes in **Run workflow** bring in what the repository does not carry, each from a URL of yours, stored as a
+repository secret: **ipsw** (`HAKIOS_IPSW_URL`, for the loader's identity) and **rom** (`HAKIOS_ROM_URL`, for the GPU's
+firmware). Unticked, nothing is downloaded.
 
 The loader is built there too, as the artifact **loader.efi**. Its `xnuloader/identity.h` comes from the device tree of
 your own IPSW, and nothing of Apple's is downloaded, so without that header the job builds the placeholder loader (the

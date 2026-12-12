@@ -373,7 +373,7 @@ esac
 case "$1" in
 enter) enter && echo "xl: loader is up" ;;
 screenshot) screenshot "$2" ;;
-live) exec python3 tools/live.py "${@:2}" ;;
+live) exec python3 "$(dirname "$0")/tools/live.py" "${@:2}" ;;
 recording) recording "$2" ;;
 camera) camera "$2" ;;
 sound) sound "$2" ;;

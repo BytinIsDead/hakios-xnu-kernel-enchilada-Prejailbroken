@@ -47,7 +47,7 @@ Every `make` target is a script below it; run the script itself for its options 
 | `metal-cache-seed.sh` | the window server's compiled shader stages off the phone, into the next image | [Windows](../windows.md#metal-a-run-measured-from-windows) |
 | `mk-mesa.sh`, `mk-turnip.sh` | Mesa 25.0.7 for the Darwin user space, and its Vulkan driver | [Metal](metal.md#build) |
 | `mk-m2v.sh` | UniXNU's Metal on Vulkan: AdrenoMetal's frontend over metal2vulkan, fetched at pinned revisions | [Metal](metal.md#build) |
-| `live.py` | the phone's screen in a browser, kept up to date (`./xl live`): the nearest thing here to scrcpy | [OnePlus 6](../getting-started/oneplus6.md#8-watch-the-phone-on-your-computer) |
+| `live.py` | the phone's screen in a browser, kept up to date (`./xl live`): the nearest thing here to scrcpy | [OnePlus 6](../getting-started/oneplus6.md#7-watch-the-phone-on-your-computer) |
 | `modem-cycle.sh` | a whole phone session in one command | [On the phone](../getting-started/phone.md) |
 | `soc-args.py` | the `soc_*` addresses out of a device tree | |
 | `backup-partitions.py` | a read-only backup of the phone's partitions, each copy proven | [Install, safely](../install-safe.md) |

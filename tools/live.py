@@ -5,7 +5,7 @@ The phone's framebuffer comes over USB with `xl screenshot` (the loader's own co
 going), and this serves those pictures to a page that refreshes them: http://127.0.0.1:7777/ . Nothing is installed
 on the phone, nothing is flashed, and this side needs only python3 and a browser (no ffmpeg, no GUI toolkit).
 
-    ./xl live                    # the phone's screen in a browser window; q closes nothing on the phone
+    ./xl live                    # the phone's screen in a browser window (Ctrl-C ends it; the phone runs on)
     tools/live.py --fps 4        # more pictures a second (each one is a USB round trip: 2 is the usual)
     tools/live.py --once f.png   # one screenshot to FILE (what `xl screenshot` does; no server)
     tools/live.py --selftest     # check this tool alone, without a phone
@@ -16,7 +16,6 @@ those. The phone's own touch screen is the input.
 --xl CMD is what takes a picture (default ./xl, so run it from the repository's top); --host 0.0.0.0 lets another
 machine on the network look; --open opens the browser here. Ctrl-C stops it.
 """
-import html
 import json
 import os
 import subprocess
@@ -201,14 +200,25 @@ def selftest():
     return 0 if ok else 1
 
 
+class ArgumentError(Exception):
+    pass
+
+
+def value(args, flag, default, kind=str):
+    """The value after FLAG, which must be there and must not be the last word: `--fps` alone is a mistake, not 0 fps."""
+    if flag not in args:
+        return default
+    at = args.index(flag)
+    if at + 1 >= len(args) or args[at + 1].startswith("--"):
+        raise ArgumentError("%s wants a value after it" % flag)
+    try:
+        return kind(args[at + 1])
+    except ValueError:
+        raise ArgumentError("%s wants a %s, not %r" % (flag, kind.__name__, args[at + 1]))
+
+
 def main(argv):
     args = argv[1:]
-    xl = DEFAULT_XL
-    if "--xl" in args:
-        xl = args[args.index("--xl") + 1]
-    fps = float(args[args.index("--fps") + 1]) if "--fps" in args else 2.0
-    port = int(args[args.index("--port") + 1]) if "--port" in args else 7777
-    host = args[args.index("--host") + 1] if "--host" in args else "127.0.0.1"
 
     if "--help" in args or "-h" in args:
         print(__doc__)
@@ -216,19 +226,33 @@ def main(argv):
     if "--selftest" in args:
         return selftest()
 
+    try:
+        xl = value(args, "--xl", DEFAULT_XL)
+        fps = value(args, "--fps", 2.0, float)
+        port = value(args, "--port", 7777, int)
+        host = value(args, "--host", "127.0.0.1")
+        once = value(args, "--once", None) if "--once" in args else None
+    except ArgumentError as e:
+        print("live: %s (--help says what they are)" % e, file=sys.stderr)
+        return 2
+    if fps <= 0:
+        print("live: --fps wants more than 0", file=sys.stderr)
+        return 2
+
+    if not os.access(xl, os.X_OK):
+        print("live: %s is not there or is not executable (--xl: another copy of xl)" % xl, file=sys.stderr)
+        return 1
+
     screen = Screen(xl, fps)
     if "--once" in args:
-        out = args[args.index("--once") + 1] if len(args) > args.index("--once") + 1 else "logs/live.png"
+        out = once or os.path.join(TOP, "logs", "live.png")
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)      # xl writes into logs/ too
         trouble = screen.picture(out)
         if trouble:
             print("live: %s" % trouble, file=sys.stderr)
             return 1
         print("live: %s" % out)
         return 0
-
-    if not os.access(xl, os.X_OK):
-        print("live: %s is not there or is not executable (--xl: another copy of xl)" % xl, file=sys.stderr)
-        return 1
 
     thread = threading.Thread(target=screen.loop, name="screenshot", daemon=True)
     thread.start()
