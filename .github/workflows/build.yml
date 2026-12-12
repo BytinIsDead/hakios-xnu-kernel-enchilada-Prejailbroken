@@ -9,8 +9,12 @@
 # (docs/getting-started/building.md): xnu/apply.sh fetches Apple's xnu-8796.121.2 and lays this port on
 # top; xnu-deps/setup.sh makes mig, csh, unifdef and the SDK; then XNU builds.
 #
-# Not built here: the loader (xnuloader/build.sh). It needs xnuloader/identity.h, which xnuloader/mkidentity.sh
-# makes from the device tree of your own IPSW, and that is not in the repository. Nor is the GPU: the Adreno 630
+# The loader (xnuloader/build.sh) is the job below. Its xnuloader/identity.h comes from the device tree of your own
+# IPSW (xnuloader/mkidentity.sh), which is not in the repository: without it the loader is the placeholder one, which
+# boots the open kernel only. Put that header in the repository secret HAKIOS_IDENTITY_H and the job writes it out and
+# builds the loader that starts Darwin. Nothing of Apple's is downloaded here, as LEGAL.md says.
+#
+# Not built here: the GPU. The Adreno 630
 # backend and GPUSERVICE are off through configs/nogpu.config, because that driver includes GPU firmware bytes that
 # only your own phone has (drivers/map's "local" lines). This builds the rest of the phone: touch, buttons, UFS.
 #
@@ -164,3 +168,43 @@ jobs:
             [ -f "$f" ] || continue
             echo "::error::first of $f: $(grep -i -m 6 -e 'error' "$f" | tr '\n' '~')"
           done
+
+  # The boot loader: an EFI application, clang and lld-link only (xnuloader/build.sh), a minute of work, no theos.
+  loader:
+    name: 'loader, ${{ github.event.repository.default_branch }} at ${{ github.sha }}'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The host tools (clang and lld-link)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      # The identity the kernel is told the phone has (xnuloader/identity.h) comes from the device tree of your own
+      # IPSW, which is not in this repository: LEGAL.md says nothing of Apple's is downloaded for you. So the job builds
+      # the placeholder one, which boots the open kernel and no Darwin user space -- unless the repository secret
+      # HAKIOS_IDENTITY_H holds that header, and then it is written out and the real loader is built.
+      - name: The iPhone's identity
+        env:
+          IDENTITY: ${{ secrets.HAKIOS_IDENTITY_H }}
+        run: |
+          if [ -n "$IDENTITY" ]; then
+            printf '%s\n' "$IDENTITY" > xnuloader/identity.h
+            echo "identity.h from the secret HAKIOS_IDENTITY_H: this loader starts Darwin"
+          else
+            PLACEHOLDER=1 xnuloader/mkidentity.sh
+            echo "no secret HAKIOS_IDENTITY_H: the placeholder loader, the open kernel only"
+          fi
+
+      - name: Build the loader
+        run: xnuloader/build.sh
+
+      - name: The loader (download it from the run's page)
+        uses: actions/upload-artifact@v4
+        with:
+          name: loader.efi
+          path: xnuloader/loader.efi
+          if-no-files-found: error
+          retention-days: 90
