@@ -105,11 +105,18 @@ picture; `./xl recording` makes a video of a run that had `rec_secs=N` in `XL_CM
 
 The Adreno 630 driver includes the GPU's firmware as bytes, and pins one exact revision of it (a size and a SHA-256).
 Those bytes are the phone vendor's, so nothing of them is in the tree and the GitHub build turns the GPU off
-(`FRAGMENTS=nogpu`). Two ways to build with it:
+(`FRAGMENTS=nogpu`). A ROM of the phone has them, and the tool takes the vendor image out of the ROM first (a zip's
+`vendor.img`, or the `vendor` partition of its `payload.bin`), with python3 only:
 
-- your own firmware: `tools/a630-fw.py --vendor vendor.img --write` (it says whether the revision matches);
-- a ROM's `vendor.img`: **Run workflow** with **rom** ticked and a OnePlus 6 ROM URL in the repository secret
-  `HAKIOS_ROM_URL`.
+```sh
+tools/a630-fw.py --rom OnePlus6Oxygen_*.zip --write     # the ROM itself, in one step
+tools/payload-dump.py -p vendor -o out/ ROM.zip         # or the image on its own: out/vendor.img
+tools/a630-fw.py --vendor out/vendor.img --write
+```
+
+It prints each file's size and SHA-256, and says whether that is the revision the driver checks for. In GitHub:
+**Run workflow** with **rom** ticked and the ROM's URL in the repository secret `HAKIOS_ROM_URL`. The run does the same
+thing, and its log says which part failed when the GPU stays out.
 
 ### 9. Back to Android
 

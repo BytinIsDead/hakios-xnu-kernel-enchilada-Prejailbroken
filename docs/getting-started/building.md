@@ -45,7 +45,9 @@ kernel` leaves at the top of the tree, so put it there and `xl` takes it.
 
 Two boxes in **Run workflow** bring in what the repository does not carry, each from a URL of yours, stored as a
 repository secret: **ipsw** (`HAKIOS_IPSW_URL`, for the loader's identity) and **rom** (`HAKIOS_ROM_URL`, for the GPU's
-firmware). Unticked, nothing is downloaded.
+firmware). Unticked, nothing is downloaded. The **rom** box does on the runner what `tools/a630-fw.py --rom ROM.zip
+--write` does on your machine: takes the vendor image out of the ROM (its `vendor.img`, or the `vendor` partition of its
+`payload.bin`) and makes the driver's three includes from its `/firmware`.
 
 The loader is built there too, as the artifact **loader.efi**. Its `xnuloader/identity.h` comes from the device tree of
 your own IPSW, and nothing of Apple's is downloaded, so without that header the job builds the placeholder loader (the

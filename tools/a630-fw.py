@@ -13,8 +13,10 @@ itself over adb. The driver pins the revision it was written against (a size and
 drivers/gpu/hakios.a630.alpha09*.inc), and its own checks refuse another one at run time, so this tool compares
 first and says what it found.
 
-    tools/a630-fw.py --dir firmware/ --write          # four files in a directory
+    tools/a630-fw.py --dir firmware/ --write          # the files in a directory
     tools/a630-fw.py --vendor vendor.img --write       # ... or read out of a vendor image (debugfs)
+    tools/a630-fw.py --rom rom.zip --write             # ... or out of a ROM: its vendor.img, or the vendor
+                                                       #     partition of its payload.bin (tools/payload-dump.py)
     tools/a630-fw.py --dir firmware/                   # check only, write nothing
 
 Exit status: 0 all three match the pin and (with --write) the includes were written; 2 a file is missing or another
@@ -28,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GPU = os.path.join(ROOT, "drivers", "gpu")
@@ -100,6 +103,47 @@ def from_vendor(image):
     return out, missing
 
 
+def is_ext4(path):
+    """An ext4 filesystem's magic, 0x53EF, at 1080 bytes in (no mount, no root, no file(1))."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(1080)
+            return f.read(2) == b"\x53\xef"
+    except OSError:
+        return False
+
+
+def vendor_from_rom(path):
+    """A vendor image out of what a ROM URL gives: a zip's vendor.img, the vendor partition of its payload.bin, or an image."""
+    if is_ext4(path):
+        return path, None
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            inside = next((n for n in names if os.path.basename(n) == "vendor.img"), None)
+            if inside:
+                out = tempfile.mkdtemp(prefix="a630-rom.")
+                dst = os.path.join(out, "vendor.img")
+                with z.open(inside) as src, open(dst, "wb") as f:
+                    shutil.copyfileobj(src, f, 1 << 20)
+                print("a630-fw: %s -> %s" % (inside, dst))
+                return dst, None
+            if not any(os.path.basename(n) == "payload.bin" for n in names):
+                return None, ("%s is a zip with no vendor.img and no payload.bin (its first entries: %s)"
+                              % (os.path.basename(path), ", ".join(names[:8]) or "nothing"))
+    # a payload.bin, or the zip that holds one: tools/payload-dump.py reads either
+    out = tempfile.mkdtemp(prefix="a630-rom.")
+    done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "payload-dump.py"),
+                           "-p", "vendor", "-o", out, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          universal_newlines=True)
+    if done.returncode != 0:
+        return None, "no vendor image out of %s: %s" % (os.path.basename(path),
+                                                         (done.stderr or done.stdout).strip())
+    for line in (done.stdout or "").strip().splitlines():
+        print("a630-fw: " + line)
+    return os.path.join(out, "vendor.img"), None
+
+
 def write_include(path, symbol, guard, name, data, digest):
     lines = [
         "/*",
@@ -126,17 +170,26 @@ def main(argv):
     ap = argparse.ArgumentParser(description="generate the Adreno 630 firmware includes")
     ap.add_argument("--dir", help="a directory holding a630_gmu.bin, a630_sqe.fw and a630_zap.mbn")
     ap.add_argument("--vendor", help="a vendor.img holding /firmware (read with debugfs)")
+    ap.add_argument("--rom", help="a ROM zip, its payload.bin, or a vendor image: the vendor image is taken out first")
     ap.add_argument("--write", action="store_true", help="write drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc")
     ap.add_argument("--force", action="store_true", help="write them even for another revision (the driver will refuse it)")
     args = ap.parse_args(argv[1:])
 
-    if bool(args.dir) == bool(args.vendor):
-        print("a630-fw: give --dir or --vendor (one of them)", file=sys.stderr)
+    given = [name for name, value in (("--dir", args.dir), ("--vendor", args.vendor), ("--rom", args.rom)) if value]
+    if len(given) != 1:
+        print("a630-fw: give one of --dir, --vendor, --rom%s" % ("" if not given else " (not %s)" % " and ".join(given)),
+              file=sys.stderr)
         return 1
 
     missing = []
-    if args.vendor:
-        source, missing = from_vendor(args.vendor)
+    vendor = args.vendor
+    if args.rom:
+        vendor, trouble = vendor_from_rom(args.rom)
+        if vendor is None:
+            print("a630-fw: %s" % trouble, file=sys.stderr)
+            return 1
+    if vendor:
+        source, missing = from_vendor(vendor)
         if source is None:
             print("a630-fw: %s" % missing, file=sys.stderr)
             return 1

@@ -136,27 +136,16 @@ jobs:
           fi
           curl -fL --retry 3 --retry-delay 5 -C - -o "$RUNNER_TEMP/rom" "$ROM_URL"
           ls -l "$RUNNER_TEMP/rom"
-          img=$RUNNER_TEMP/rom
-          if file "$RUNNER_TEMP/rom" | grep -qi 'zip archive'; then
-            if unzip -o -q "$RUNNER_TEMP/rom" vendor.img -d "$RUNNER_TEMP" 2>/dev/null; then
-              img=$RUNNER_TEMP/vendor.img
-            elif unzip -l "$RUNNER_TEMP/rom" | grep -q 'payload.bin'; then
-              echo 'a payload.bin ROM: payload-dumper-go takes the vendor partition out of it'
-              go install github.com/ssut/payload-dumper-go@latest
-              "$(go env GOPATH)/bin/payload-dumper-go" -o "$RUNNER_TEMP" -p vendor "$RUNNER_TEMP/rom"
-              img=$(ls "$RUNNER_TEMP"/vendor*.img | head -1)
-            fi
-          fi
-          if [ ! -f "$img" ]; then
-            echo '::warning::no vendor image in what was downloaded: the GPU stays out'
-            exit 0
-          fi
+          echo "the download is: $(file -b "$RUNNER_TEMP/rom")"
+          # --rom takes the vendor image out of whatever the URL gave (a zip's vendor.img, a payload.bin, the image
+          # itself) and reads /firmware out of it, all with python3: no Go toolchain, no download of a third-party
+          # binary, and a message that says which step failed.
           # exit 0 only when the three files are the revision the driver checks for; then the kernel is built with A630
-          if python3 tools/a630-fw.py --vendor "$img" --write; then
+          if python3 tools/a630-fw.py --rom "$RUNNER_TEMP/rom" --write; then
             echo "A630=1" >> "$GITHUB_ENV"
             echo 'the firmware matches: the kernel is built with the Adreno 630'
           else
-            echo '::warning::that firmware is not the revision the a630 driver checks for: the GPU stays out'
+            echo '::warning::the firmware was not written: the lines above say why (no such partition, not an image, or another revision). The GPU stays out.'
           fi
 
       - name: The phone's configuration (.config)

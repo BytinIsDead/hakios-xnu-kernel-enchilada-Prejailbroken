@@ -40,7 +40,7 @@ jobs:
           # (This replaces two lines of the form `! git ls-files | grep ...`: bash -e does not stop on
           # a negated pipeline, so the first of them could never fail, and a committed screenshot passed.)
           python3 tools/provenance-check.py
-      - name: The provenance check itself: what it lets through and what it stops
+      - name: 'The provenance check itself: what it lets through and what it stops'
         run: python3 tools/provenance-test.py
       - name: A run sends only the soc_* values that differ from the kernel's defaults
         run: bash tools/soc-only-changes-test.sh
@@ -62,6 +62,8 @@ jobs:
           python3 tools/boot-args.py --check
       - name: The drivers are kept by subsystem, every one is in drivers/map, and drivers/*/conf builds each exactly once
         run: python3 tools/drivers-check.py
+      - name: An Android OTA's partitions come out of a payload.bin and out of a ROM zip, and a delta OTA says so
+        run: python3 tools/payload-dump-test.py
       - name: The device and SoC repositories hold together, and a device's own drivers reach the kernel
         run: |
           python3 tools/hakios-device.py check
