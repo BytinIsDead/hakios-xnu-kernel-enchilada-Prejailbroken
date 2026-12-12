@@ -39,7 +39,9 @@ env:
 jobs:
   kernel:
     name: 'kernel, ${{ github.event.repository.default_branch }} at ${{ github.sha }}'
-    runs-on: ubuntu-22.04         # a known base; ubuntu-latest works too
+    # 24.04 or newer, not 22.04: XNU's host tools call strlcat and strlcpy, which glibc has only from 2.38 (21.04 has
+    # 2.35, so SETUP/replacecontents links with "undefined reference to strlcat")
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +58,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang lld flex bison m4 autoconf automake libtool \
-            libncurses-dev libtinfo6 libxml2 zip rsync xz-utils
+            libncurses-dev libtinfo6 libxml2 zip rsync xz-utils uuid-dev
 
       # theos is about 1.5 GB of toolchain and SDK: kept between runs, and laid down only when it is missing
       - name: theos, its Linux toolchain and the iPhoneOS 16.5 SDK (kept between runs)
@@ -154,7 +156,8 @@ jobs:
           for f in xnu-deps/exporthdrs.log xnu-deps/setup1.log xnu-deps/setup2.log \
                    xnu-deps/mig-build.log xnu-deps/tcsh-build.log kernel-build.log xnu-build.log; do
             [ -f "$f" ] || continue
-            echo "::error::==> $f <== $(tail -c 12000 "$f" | tr '\n' '~')"
+            # 3600 and not more: an annotation is cut at 4096 characters, and the end of the log is what counts
+            echo "::error::==> $f <== $(tail -c 3600 "$f" | tr '\n' '~')"
           done
           # the first errors, which the end of a long log may be past
           for f in xnu-deps/exporthdrs.log kernel-build.log xnu-build.log; do
