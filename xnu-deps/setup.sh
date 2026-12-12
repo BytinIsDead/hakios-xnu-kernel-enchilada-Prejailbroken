@@ -176,6 +176,9 @@ stage1() {
 	for tool in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
 		link "$CCTOOLS/$tool" host/bin/$tool
 	done
+	# the kernel's .dSYM (debug symbols) is made with dsymutil: LLVM's, in the same toolchain when it carries one (xnu-build.sh
+	# builds without the .dSYM when there is none)
+	if [ -x "$CCTOOLS/dsymutil" ]; then link "$CCTOOLS/dsymutil" host/bin/dsymutil; fi
 	if [ "$XNU_HOST_OS" = Darwin ]; then
 		# (not a link: Xcode's ld looks itself up by the name it was called by, and knows no "ld64")
 		printf '#!/bin/sh\nexec "%s" "$@"\n' "$(/usr/bin/xcrun -f ld)" > host/bin/ld64.new && chmod +x host/bin/ld64.new && mv host/bin/ld64.new host/bin/ld64

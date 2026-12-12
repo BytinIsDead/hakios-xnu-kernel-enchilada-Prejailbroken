@@ -17,6 +17,11 @@ if [ -d BUILD/obj ] && [ "$(cat $STAMP 2>/dev/null)" != "$now" ]; then
 	rm -f BUILD/obj/*/mach.*.unstripped
 	echo "$now" > $STAMP
 fi
+# The kernel's .dSYM (debug symbols) is made with dsymutil (MakeInc.kernel, BUILD_DSYM=1): a Linux toolchain may have
+# none (`xnu-deps/setup.sh` links it from the theos toolchain when it is there), and without it the kernel builds all the
+# same -- only the .dSYM is not made.
+DSYM=
+command -v dsymutil >/dev/null 2>&1 || DSYM=BUILD_DSYM=0
 exec make HAKIOS_OBJECTS="$LX" SDKROOT=iphoneos ARCH_CONFIGS=ARM64 MACHINE_CONFIGS=${MACHINE:-BCM2837} KERNEL_CONFIGS=DEVELOPMENT \
-  ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64 BUILD_WERROR=0 BUILD_LTO=0 DO_CTFMERGE=0 \
+  ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64 BUILD_WERROR=0 BUILD_LTO=0 DO_CTFMERGE=0 $DSYM \
   HOST_CC="$HOSTCC" HOST_FLEX=flex HOST_BISON=bison HOST_GM4=m4 CC=xnu-clang CXX=xnu-clang++ LOGCOLORS=n "$@"
