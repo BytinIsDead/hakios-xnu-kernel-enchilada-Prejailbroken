@@ -143,8 +143,8 @@ With `--dir DIR` the tool takes the ZAP files from DIR and a matching `a630_gmu.
 
 In GitHub: **Run workflow** with **rom** ticked. The run downloads the full package with `curl` (about 2 GB): it uses
 the URL in the repository secret `HAKIOS_ROM_URL` if that is set, and OxygenOS 11.1.2.2's URL above if the secret is
-empty. The tool fetches the two small linux-firmware files and reads the ZAP files from the ROM. Its log says which part
-failed when the GPU stays out.
+empty or fails. The tool fetches the two small linux-firmware files and reads the ZAP files from the ROM. Its log says
+which part failed when the GPU stays out.
 
 ### 9. Back to Android
 
