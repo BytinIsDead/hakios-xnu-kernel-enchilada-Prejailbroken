@@ -131,10 +131,15 @@ tools/a630-fw.py --vendor out/vendor.img --write
 ```
 
 It prints each file's size, SHA-256 and where it came from, and says whether it matches the driver's pins. For this ROM
-the ZAP is `a630_zap.elf`, 14,256 bytes, SHA-256 `e08cc351…f057` (with its 6,684-byte `a630_zap.mdt`). It writes
-`drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc` only when every pin matches; `--force` writes another revision, which the
-driver refuses at run time. For a machine without network access, `--lf linux-firmware/` reads the two open files from
-a local linux-firmware checkout instead of kernel.org.
+the ZAP is `a630_zap.elf`, 14,256 bytes, SHA-256 `e08cc351…f057` (with its 6,684-byte `a630_zap.mdt`). The original
+port pinned another OxygenOS build's ZAP (`978095…`); the pin is now OxygenOS 11.1.2.2's official ZAP (`e08cc351…f057`),
+which has the same ELF layout and load segment. This revision has not been run on a phone here: if a GPU stage fails,
+say so in an issue with the kernel log. The tool writes `drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc` only when every pin
+matches; `--force` writes another revision, which the driver refuses at run time. For a machine without network access,
+`--lf linux-firmware/` reads the two open files from a local linux-firmware checkout instead of kernel.org.
+
+With `--dir DIR` the tool takes the ZAP files from DIR and a matching `a630_gmu.bin` or `a630_sqe.fw` there if present
+(so a full local folder works without network); a ROM or vendor image always uses linux-firmware's GMU and SQE.
 
 In GitHub: **Run workflow** with **rom** ticked and the full package's URL in the repository secret `HAKIOS_ROM_URL`.
 The run downloads the file with `curl` (about 2 GB); the tool fetches the two small linux-firmware files and reads the

@@ -64,23 +64,20 @@ VENDOR_FILES = ("a630_zap.elf", "a630_zap.mbn", "a630_zap.mdt", "a630_zap.b00", 
 # linux-firmware's open firmware, from kernel.org
 LF_URL = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/"
 
-# the driver's pins: (size #define, size fallback, SHA-256 #define, SHA-256 fallback)
+# the driver's pins by #define name: (size, SHA-256). The values are read from drivers/gpu/hakios.a630.*.inc.
 PINS = {
-    "gmu": ("A630_A093_GMU_FW_MAX", 0x8000, None, None),
-    "sqe": ("A630_A097_SQE_EXPECTED_BYTES", 34188,
-            "A630_A097_SQE_EXPECTED_SHA256",
-            "1c21b527d9183487cc550dabbb3f43e555df5a977a461934fc61f0635a9aa90c"),
-    "zap": ("A630_A096_MBN_SIZE", 14256,
-            "A630_A097_ZAP_EXPECTED_SHA256",
-            "e08cc351435812ae2e4fcdeaef4371f36a000e97f0cd598745b2fc615d94f057"),
-    "zap_mdt": ("A630_A096_METADATA_BYTES", 6684, None, None),
+    "gmu": ("A630_A093_GMU_FW_MAX", None),
+    "sqe": ("A630_A097_SQE_EXPECTED_BYTES", "A630_A097_SQE_EXPECTED_SHA256"),
+    "zap": ("A630_A096_MBN_SIZE", "A630_A097_ZAP_EXPECTED_SHA256"),
+    "zap_mdt": ("A630_A096_METADATA_BYTES", None),
 }
+ZAP_MANIFEST_SHA256 = "A630_A096_MBN_SHA256"
 
 
-def read_pin(define, fallback):
+def read_pin(define):
     """The value of one #define of drivers/gpu/hakios.a630.alpha09[6-7].inc: a size, or a SHA-256 as a string."""
     if not define:
-        return fallback
+        return None
     pattern = re.compile(r"^#define\s+%s\s+(.+)$" % re.escape(define), re.M)
     for page in sorted(os.listdir(GPU)) if os.path.isdir(GPU) else []:
         if not page.endswith(".inc"):
@@ -96,8 +93,8 @@ def read_pin(define, fallback):
         number = re.match(r"(0x[0-9a-fA-F]+|\d+)u?$", text)
         if number:
             return int(number.group(1), 0)
-        return fallback
-    return fallback
+        break
+    raise ValueError("no #define %s in drivers/gpu/hakios.a630.*.inc" % define)
 
 
 def read_bytes(path):
@@ -257,7 +254,8 @@ def load_zap(directory):
         if os.path.isfile(mdt_path):
             mdt = read_bytes(mdt_path)
             if mdt != built_mdt:
-                notes.append("a630_zap.mdt does not match the HASH bytes in %s" % os.path.basename(elf_path))
+                return None, ("a630_zap.mdt does not match the HASH bytes in %s (use one revision's files)"
+                              % os.path.basename(elf_path))
         else:
             mdt = built_mdt
             notes.append("a630_zap.mdt built from %s (ELF header, program headers and HASH bytes)"
@@ -378,6 +376,22 @@ def run(args, work):
     if args.lf and not os.path.isdir(args.lf):
         print("a630-fw: --lf %s is not a directory" % args.lf, file=sys.stderr)
         return 1
+    try:
+        gmu_size_pin = read_pin(PINS["gmu"][0])
+        sqe_size_pin = read_pin(PINS["sqe"][0])
+        sqe_sha_pin = read_pin(PINS["sqe"][1])
+        mbn_size_pin = read_pin(PINS["zap"][0])
+        mbn_sha_pin = read_pin(PINS["zap"][1])
+        manifest_sha_pin = read_pin(ZAP_MANIFEST_SHA256)
+        mdt_size_pin = read_pin(PINS["zap_mdt"][0])
+    except ValueError as exc:
+        print("a630-fw: %s" % exc, file=sys.stderr)
+        return 1
+    if mbn_sha_pin != manifest_sha_pin:
+        print("a630-fw: the driver's two ZAP SHA-256 pins disagree: %s=%s, %s=%s"
+              % (PINS["zap"][1], mbn_sha_pin, ZAP_MANIFEST_SHA256, manifest_sha_pin), file=sys.stderr)
+        return 1
+    pins = {"gmu": (gmu_size_pin, None), "sqe": (sqe_size_pin, sqe_sha_pin)}
 
     from_rom = bool(args.vendor or args.rom)
     if args.dir:
@@ -404,9 +418,11 @@ def run(args, work):
 
     zap, trouble = load_zap(source)
     if zap is None:
-        if from_rom:
+        if from_rom and trouble.startswith("no a630_zap"):
             print("a630-fw: the vendor image has no ZAP firmware under %s (want a630_zap.elf and a630_zap.mdt, or "
                   "a630_zap.mdt with a630_zap.b02): %s" % (" or ".join(VENDOR_DIRS), trouble), file=sys.stderr)
+        elif from_rom:
+            print("a630-fw: the vendor image's ZAP files are inconsistent: %s" % trouble, file=sys.stderr)
         else:
             print("a630-fw: %s in %s" % (trouble, source), file=sys.stderr)
         return 2
@@ -415,9 +431,8 @@ def run(args, work):
     records = []
     for key in ("gmu", "sqe"):
         name, inc, symbol, guard = FILES[key]
-        size_define, size_fallback, sha_define, sha_fallback = PINS[key]
-        size_pin = read_pin(size_define, size_fallback)
-        sha_pin = read_pin(sha_define, sha_fallback)
+        size_define, sha_define = PINS[key]
+        size_pin, sha_pin = pins[key]
         data = None
         origin = None
         # a matching file in --dir is used as it is; otherwise GMU and SQE come from linux-firmware
@@ -448,17 +463,14 @@ def run(args, work):
                         "digest": sha256_bytes(data), "origin": origin, "size_pin": size_pin,
                         "size_define": size_define, "hash_pin": sha_pin, "sha_define": sha_define})
 
-    mbn_size_define, mbn_size_fallback, mbn_sha_define, mbn_sha_fallback = PINS["zap"]
-    mdt_size_define, mdt_size_fallback, _mdt_sha_define, _mdt_sha_fallback = PINS["zap_mdt"]
-    mbn_sha_pin = read_pin(mbn_sha_define, mbn_sha_fallback)
-    if mbn_sha_pin is None:
-        mbn_sha_pin = read_pin("A630_A096_MBN_SHA256", mbn_sha_fallback)
+    mbn_size_define, mbn_sha_define = PINS["zap"]
+    mdt_size_define = PINS["zap_mdt"][0]
     zap_origin = "vendor firmware" if from_rom else args.dir
     records.append({"name": "a630_zap.mbn", "data": mbn, "digest": sha256_bytes(mbn), "origin": zap_origin,
-                    "size_pin": read_pin(mbn_size_define, mbn_size_fallback), "size_define": mbn_size_define,
+                    "size_pin": mbn_size_pin, "size_define": mbn_size_define,
                     "hash_pin": mbn_sha_pin, "sha_define": mbn_sha_define})
     records.append({"name": "a630_zap.mdt", "data": mdt, "digest": sha256_bytes(mdt), "origin": zap_origin,
-                    "size_pin": read_pin(mdt_size_define, mdt_size_fallback), "size_define": mdt_size_define,
+                    "size_pin": mdt_size_pin, "size_define": mdt_size_define,
                     "hash_pin": None, "sha_define": None})
 
     ok = True

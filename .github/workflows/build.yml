@@ -77,12 +77,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang lld flex bison m4 autoconf automake libtool \
-            libncurses-dev libtinfo6 libxml2 zip rsync xz-utils uuid-dev
+            libncurses-dev libtinfo6 libxml2 zip rsync xz-utils uuid-dev e2fsprogs
 
-      # the tool the ROM path below uses, on a payload made in the test itself: a second, if that ever stops agreeing
-      # with Android's layout, this says so before the kernel is built
-      - name: 'The tool the ROM path uses: an OTA payload is read as Android lays it out'
-        run: python3 tools/payload-dump-test.py
+      # the tools the ROM path below uses, on a payload and an ELF/MDT pair made in the tests themselves: if their
+      # layout ever stops agreeing with Android's, this says so before the kernel is built
+      - name: 'The tools the ROM path uses: an OTA payload and the A630 ZAP ELF/metadata layout'
+        run: |
+          python3 tools/payload-dump-test.py
+          python3 tools/a630-fw-test.py
 
       # theos is about 1.5 GB of toolchain and SDK: kept between runs, and laid down only when it is missing
       - name: theos, its Linux toolchain and the iPhoneOS 16.5 SDK (kept between runs)
