@@ -53,12 +53,13 @@ your own IPSW, and nothing of Apple's is downloaded, so without that header the 
 open kernel only). To get the loader that starts Darwin, either make the header on your machine with `make loader` once and put its
 text in the repository secret `HAKIOS_IDENTITY_H`, or put the URL of an IPSW in the secret `HAKIOS_IPSW_URL` and run
 the workflow with **ipsw** ticked: the job downloads that file with `curl` and takes the identity out of it. Nothing is
-downloaded unless you ask for it, and nothing of the IPSW is committed or kept. The GPU is off
+downloaded unless you ask for it, and nothing of the IPSW is committed or kept. Without **rom** ticked, the GPU is off
 there too (`configs/nogpu.config`): the Adreno 630 driver includes the GPU's GMU, SQE and ZAP firmware as bytes
-(`drivers/gpu/hakios.a630.*.inc`), which are not in the repository, so a build with A630 on needs your own copies
-from your own phone ([the port's notes](../porting/enchilada-ios16-build-and-boot.md)). Everything else of the
-phone's configuration is built. Another phone: change `DEVICE` at the top of the workflow to its directory under
-`devices/`.
+(`drivers/gpu/hakios.a630.*.inc`), which are not in the repository. The **rom** run takes the ZAP firmware from the
+phone's ROM and the GMU and SQE firmware from linux-firmware ([OnePlus 6](oneplus6.md#8-why-this-kernel-has-no-gpu-and-how-to-add-it)).
+The full port's notes are in [enchilada-ios16-build-and-boot.md](../porting/enchilada-ios16-build-and-boot.md).
+Everything else of the phone's configuration is built. Another phone: change `DEVICE` at the top of the workflow to its
+directory under `devices/`.
 
 ## The loader
 

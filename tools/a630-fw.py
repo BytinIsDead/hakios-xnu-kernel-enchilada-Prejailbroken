@@ -2,59 +2,85 @@
 """Make the Adreno 630's three generated C includes from firmware files.
 
 The a630 driver includes its GPU firmware as C arrays, and those arrays are not in the repository: they are
-bytes out of a phone (drivers/map says so, with "local"). This tool makes them from four files that a phone has:
+bytes out of software the driver did not write (drivers/map says so, with "local"). This tool makes them from:
 
     a630_gmu.bin    the GMU's Cortex-M3 image (ITCM/DTCM)          -> drivers/gpu/hakios.a630.gmu.inc
     a630_sqe.fw     the command processor's SQE firmware            -> drivers/gpu/hakios.a630.sqe.inc
     a630_zap.mbn    the ZAP shader, the secure firmware of the GPU  -> drivers/gpu/hakios.a630.zap.inc
+    a630_zap.mdt    its Qualcomm metadata (ELF header, PHDRs, hash)
 
-Where they come from: the phone's vendor partition (vendor.img of a OnePlus 6 ROM holds /firmware), or the phone
-itself over adb. The driver pins the revision it was written against (a size and a SHA-256, in
-drivers/gpu/hakios.a630.alpha09*.inc), and its own checks refuse another one at run time, so this tool compares
-first and says what it found.
+Where they come from:
+  * a630_gmu.bin and a630_sqe.fw are in linux-firmware (qcom/a630_gmu.bin, qcom/a630_sqe.fw). The driver pins
+    the SQE file's size and SHA-256 from there. This tool downloads both from kernel.org, or takes them from
+    --lf DIR (a linux-firmware checkout, or a directory that holds qcom/a630_gmu.bin and qcom/a630_sqe.fw).
+  * a630_zap.mbn and a630_zap.mdt are the phone's own signed ZAP firmware: they come from the OnePlus 6's
+    vendor partition (vendor.img, or a ROM zip with vendor.img or payload.bin), or from --dir. A vendor image
+    holds a630_zap.elf and a630_zap.mdt, or a630_zap.mdt with a630_zap.b00/.b01/.b02. This tool reads those,
+    builds the ELF from the .mdt and segments when the .elf is absent, and checks both against the driver's pins.
 
-    tools/a630-fw.py --dir firmware/ --write          # the files in a directory
-    tools/a630-fw.py --vendor vendor.img --write       # ... or read out of a vendor image (debugfs)
-    tools/a630-fw.py --rom rom.zip --write             # ... or out of a ROM: its vendor.img, or the vendor
-                                                       #     partition of its payload.bin (tools/payload-dump.py)
-    tools/a630-fw.py --dir firmware/                   # check only, write nothing
+With --dir, a matching a630_gmu.bin or a630_sqe.fw in that directory is used as it is (no download for it).
 
-Exit status: 0 all three match the pin and (with --write) the includes were written; 2 a file is missing or another
-revision; 1 a problem with the arguments or the image.
+The driver pins the revision it was written against (sizes and SHA-256s, in drivers/gpu/hakios.a630.alpha09*.inc),
+and its own checks refuse another one at run time, so this tool compares first and says what it found.
+
+    tools/a630-fw.py --rom OxygenOS-full.zip --write   # ZAP out of the ROM; GMU and SQE from linux-firmware
+    tools/a630-fw.py --vendor vendor.img --write       # ... or the vendor image on its own
+    tools/a630-fw.py --dir zap-files/ --write          # ... or ZAP files in a directory
+    tools/a630-fw.py --rom ROM.zip --lf linux-firmware/ --write   # no download: local linux-firmware files
+    tools/a630-fw.py --rom OxygenOS-full.zip           # check only, write nothing
+
+Exit status: 0 all files match the pins and (with --write) the includes were written; 2 a file is missing or
+another revision; 1 a problem with the arguments, the image or the download.
 """
 import argparse
 import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GPU = os.path.join(ROOT, "drivers", "gpu")
 
-# the file the phone has, the include this tool writes, and the symbol the driver reads from it
+# the linux-firmware files, the includes this tool writes, and the symbols the driver reads from them
 FILES = {
     "gmu": ("a630_gmu.bin", "hakios.a630.gmu.inc", "a630_a093_gmu_firmware", "HAKIOS_A630_GMU_INC"),
     "sqe": ("a630_sqe.fw", "hakios.a630.sqe.inc", "a630_a097_sqe_firmware_blob", "HAKIOS_A630_SQE_INC"),
-    "zap": ("a630_zap.mbn", "hakios.a630.zap.inc", "a630_a092_zap_mbn", "HAKIOS_A630_ZAP_INC"),
 }
+ZAP_INC = "hakios.a630.zap.inc"
+ZAP_GUARD = "HAKIOS_A630_ZAP_INC"
+ZAP_MBN_SYMBOL = "a630_a092_zap_mbn"
+ZAP_MDT_SYMBOL = "a630_a092_zap_mdt"
 
-# where a vendor image keeps its firmware
+# where a vendor image keeps its firmware, and the ZAP files it can have
 VENDOR_DIRS = ("/firmware", "/etc/firmware", "/firmware/image", "/vendor/firmware")
+VENDOR_FILES = ("a630_zap.elf", "a630_zap.mbn", "a630_zap.mdt", "a630_zap.b00", "a630_zap.b01", "a630_zap.b02")
 
-# the driver's pin: the size and the SHA-256 of the revision it was written against
+# linux-firmware's open firmware, from kernel.org
+LF_URL = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/"
+
+# the driver's pins: (size #define, size fallback, SHA-256 #define, SHA-256 fallback)
 PINS = {
-    "gmu": ("A630_A093_GMU_FW_MAX", 0x8000, None),
-    "sqe": (None, None, "A630_A097_SQE_EXPECTED_SHA256"),
-    "zap": ("A630_A096_MBN_SIZE", 14256, "A630_A097_ZAP_EXPECTED_SHA256"),
+    "gmu": ("A630_A093_GMU_FW_MAX", 0x8000, None, None),
+    "sqe": ("A630_A097_SQE_EXPECTED_BYTES", 34188,
+            "A630_A097_SQE_EXPECTED_SHA256",
+            "1c21b527d9183487cc550dabbb3f43e555df5a977a461934fc61f0635a9aa90c"),
+    "zap": ("A630_A096_MBN_SIZE", 14256,
+            "A630_A097_ZAP_EXPECTED_SHA256",
+            "e08cc351435812ae2e4fcdeaef4371f36a000e97f0cd598745b2fc615d94f057"),
+    "zap_mdt": ("A630_A096_METADATA_BYTES", 6684, None, None),
 }
 
 
-def read_pin(name, define, fallback):
+def read_pin(define, fallback):
     """The value of one #define of drivers/gpu/hakios.a630.alpha09[6-7].inc: a size, or a SHA-256 as a string."""
+    if not define:
+        return fallback
     pattern = re.compile(r"^#define\s+%s\s+(.+)$" % re.escape(define), re.M)
     for page in sorted(os.listdir(GPU)) if os.path.isdir(GPU) else []:
         if not page.endswith(".inc"):
@@ -74,34 +100,13 @@ def read_pin(name, define, fallback):
     return fallback
 
 
-def sha256(path):
-    h = hashlib.sha256()
+def read_bytes(path):
     with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
+        return f.read()
 
 
-def from_vendor(image, work):
-    """The three files out of a vendor image, with debugfs (e2fsprogs; no root and no mount needed)."""
-    if not shutil.which("debugfs"):
-        return None, "debugfs is not installed (e2fsprogs: apt-get install e2fsprogs)"
-    out = os.path.join(work, "firmware")            # work is the caller's: one directory, removed at the end
-    os.makedirs(out, exist_ok=True)
-    missing = []
-    for key, (name, _inc, _symbol, _guard) in FILES.items():
-        for directory in VENDOR_DIRS:
-            dst = os.path.join(out, name)
-            if os.path.exists(dst):
-                break
-            # debugfs writes the file and prints nothing when it is there; a missing one prints an error
-            done = subprocess.run(["debugfs", "-R", "dump %s/%s %s" % (directory, name, dst), image],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if done.returncode == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 0:
-                break
-        if not os.path.isfile(os.path.join(out, name)) or os.path.getsize(os.path.join(out, name)) == 0:
-            missing.append(name)
-    return out, missing
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def is_ext4(path):
@@ -112,6 +117,25 @@ def is_ext4(path):
             return f.read(2) == b"\x53\xef"
     except OSError:
         return False
+
+
+def from_vendor(image, work):
+    """The ZAP files out of a vendor image, with debugfs (e2fsprogs; no root and no mount needed)."""
+    if not shutil.which("debugfs"):
+        return None, "debugfs is not installed (e2fsprogs: apt-get install e2fsprogs)"
+    out = os.path.join(work, "firmware")            # work is the caller's: one directory, removed at the end
+    os.makedirs(out, exist_ok=True)
+    for name in VENDOR_FILES:
+        dst = os.path.join(out, name)
+        for directory in VENDOR_DIRS:
+            # debugfs writes the file and prints nothing when it is there; a missing one prints an error
+            done = subprocess.run(["debugfs", "-R", "dump %s/%s %s" % (directory, name, dst), image],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if done.returncode == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                break
+            if os.path.isfile(dst) and os.path.getsize(dst) == 0:
+                os.remove(dst)
+    return out, None
 
 
 def vendor_from_rom(path, work):
@@ -145,13 +169,145 @@ def vendor_from_rom(path, work):
     return os.path.join(out, "vendor.img"), None
 
 
+# ---- the Qualcomm ELF32 MBN and its metadata (.mdt): the little bit of pil-squasher this needs ----
+
+def le16(buf, off):
+    return struct.unpack_from("<H", buf, off)[0]
+
+
+def le32(buf, off):
+    return struct.unpack_from("<I", buf, off)[0]
+
+
+def elf_phdrs(buf):
+    """(program-header offset, entry size, list of program headers) of a little-endian ELF32 file."""
+    if len(buf) < 52 or buf[:4] != b"\x7fELF" or buf[4] != 1 or buf[5] != 1:
+        raise ValueError("not a little-endian ELF32 file")
+    phoff, phentsize, phnum = le32(buf, 28), le16(buf, 42), le16(buf, 44)
+    if phentsize != 32 or phoff < 52 or phoff + phnum * 32 > len(buf):
+        raise ValueError("bad ELF32 program-header table")
+    headers = []
+    for i in range(phnum):
+        p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align = \
+            struct.unpack_from("<8I", buf, phoff + i * 32)
+        headers.append({"index": i, "type": p_type, "offset": p_offset, "vaddr": p_vaddr, "paddr": p_paddr,
+                        "filesz": p_filesz, "memsz": p_memsz, "flags": p_flags, "align": p_align})
+    return phoff, phentsize, headers
+
+
+def mdt_from_mbn(mbn):
+    """The Qualcomm metadata of an MBN ELF: its ELF header, program headers and HASH bytes, one after another."""
+    phoff, phentsize, headers = elf_phdrs(mbn)
+    table_end = phoff + len(headers) * phentsize
+    mdt = bytearray(mbn[:table_end])
+    for header in headers:
+        if header["filesz"] and ((header["flags"] >> 24) & 7) == 2:
+            mdt += mbn[header["offset"]:header["offset"] + header["filesz"]]
+    return bytes(mdt)
+
+
+def mbn_from_mdt(mdt_path, directory):
+    """Build the MBN ELF from a630_zap.mdt and its .bNN segment files (the Qualcomm layout, as pil-squasher does)."""
+    mdt = read_bytes(mdt_path)
+    phoff, phentsize, headers = elf_phdrs(mdt)
+    table_end = phoff + len(headers) * phentsize
+    size = max([table_end] + [h["offset"] + h["filesz"] for h in headers if h["filesz"]])
+    mbn = bytearray(size)
+    mbn[:table_end] = mdt[:table_end]
+    hash_offset = table_end
+    base = os.path.basename(mdt_path)
+    if base.endswith(".mdt"):
+        base = base[:-4]
+    for header in headers:
+        if header["filesz"] == 0:
+            continue
+        if ((header["flags"] >> 24) & 7) == 2:
+            # the HASH segment is the bytes that follow the ELF header and program headers in the .mdt
+            data = mdt[hash_offset:hash_offset + header["filesz"]]
+            hash_offset += header["filesz"]
+            if len(data) != header["filesz"]:
+                raise ValueError("the HASH bytes are missing from %s" % os.path.basename(mdt_path))
+        elif header["index"] == 0 and header["offset"] == 0:
+            # the first program header covers the ELF header and the program-header table itself
+            part = os.path.join(directory, "%s.b00" % base)
+            data = read_bytes(part) if os.path.isfile(part) else mdt[:header["filesz"]]
+        else:
+            part = os.path.join(directory, "%s.b%02d" % (base, header["index"]))
+            if not os.path.isfile(part):
+                raise ValueError("%s is not there" % part)
+            data = read_bytes(part)
+        if len(data) < header["filesz"]:
+            data = data + b"\0" * (header["filesz"] - len(data))
+        mbn[header["offset"]:header["offset"] + header["filesz"]] = data[:header["filesz"]]
+    return bytes(mbn)
+
+
+def load_zap(directory):
+    """(mbn, mdt, notes) out of a directory, or (None, trouble)."""
+    elf_path = next((os.path.join(directory, n) for n in ("a630_zap.elf", "a630_zap.mbn")
+                     if os.path.isfile(os.path.join(directory, n))), None)
+    mdt_path = os.path.join(directory, "a630_zap.mdt")
+    notes = []
+    if elf_path:
+        mbn = read_bytes(elf_path)
+        try:
+            built_mdt = mdt_from_mbn(mbn)
+        except ValueError as exc:
+            return None, "%s: %s" % (elf_path, exc)
+        if os.path.isfile(mdt_path):
+            mdt = read_bytes(mdt_path)
+            if mdt != built_mdt:
+                notes.append("a630_zap.mdt does not match the HASH bytes in %s" % os.path.basename(elf_path))
+        else:
+            mdt = built_mdt
+            notes.append("a630_zap.mdt built from %s (ELF header, program headers and HASH bytes)"
+                         % os.path.basename(elf_path))
+        return (mbn, mdt, notes), None
+    if os.path.isfile(mdt_path) and os.path.isfile(os.path.join(directory, "a630_zap.b02")):
+        try:
+            mbn = mbn_from_mdt(mdt_path, directory)
+        except ValueError as exc:
+            return None, str(exc)
+        notes.append("a630_zap.mbn built from a630_zap.mdt and a630_zap.b02")
+        return (mbn, read_bytes(mdt_path), notes), None
+    return None, "no a630_zap.elf, a630_zap.mbn, or a630_zap.mdt with a630_zap.b02"
+
+
+# ---- linux-firmware's a630_gmu.bin and a630_sqe.fw ----
+
+def local_lf_file(name, directory):
+    for candidate in (os.path.join(directory, "qcom", name), os.path.join(directory, name)):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def download_lf_file(name, work):
+    """Download one file from linux-firmware's qcom/ directory into work; (path, trouble)."""
+    dst = os.path.join(work, "linux-firmware-" + name)
+    url = LF_URL + name
+    last = None
+    for _ in range(3):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "a630-fw"})
+            with urllib.request.urlopen(request, timeout=30) as src, open(dst, "wb") as f:
+                shutil.copyfileobj(src, f, 1 << 16)
+            if os.path.getsize(dst) == 0:
+                raise IOError("empty file")
+            print("a630-fw: fetched linux-firmware qcom/%s (%d bytes)" % (name, os.path.getsize(dst)))
+            return dst, None
+        except Exception as exc:                    # network errors: try again, then say what happened
+            last = exc
+    return None, "could not fetch %s: %s (give a local copy with --lf DIR)" % (url, last)
+
+
 def write_include(path, symbol, guard, name, data, digest):
     lines = [
         "/*",
         " * %s: the Adreno 630's %s, as the driver reads it." % (os.path.basename(path), name),
         " *",
         " * Generated by tools/a630-fw.py from %s: %d bytes, sha256 %s" % (name, len(data), digest),
-        " * Not in the repository: the bytes are the phone vendor's (drivers/map says \"local\").",
+        " * Not in the repository: the bytes are the vendor's or linux-firmware's (drivers/map says \"local\").",
         " */",
         "#ifndef %s" % guard,
         "#define %s" % guard,
@@ -167,11 +323,42 @@ def write_include(path, symbol, guard, name, data, digest):
         f.write("\n".join(lines))
 
 
+def write_zap_include(path, mbn, mdt, mbn_digest, mdt_digest):
+    lines = [
+        "/*",
+        " * %s: the Adreno 630's ZAP firmware (MBN and its Qualcomm metadata), as the driver reads it." % os.path.basename(path),
+        " *",
+        " * Generated by tools/a630-fw.py:",
+        " *   a630_a092_zap_mbn %d bytes, sha256 %s" % (len(mbn), mbn_digest),
+        " *   a630_a092_zap_mdt %d bytes, sha256 %s" % (len(mdt), mdt_digest),
+        " * Not in the repository: the bytes are the phone vendor's (drivers/map says \"local\").",
+        " */",
+        "#ifndef %s" % ZAP_GUARD,
+        "#define %s" % ZAP_GUARD,
+        "",
+        "#include <stdint.h>",
+        "",
+    ]
+    for symbol, data in ((ZAP_MBN_SYMBOL, mbn), (ZAP_MDT_SYMBOL, mdt)):
+        lines.append("static const uint8_t %s[] = {" % symbol)
+        for start in range(0, len(data), 12):
+            lines.append("\t" + " ".join("0x%02x," % b for b in data[start:start + 12]))
+        lines += ["};", ""]
+    lines += ["#endif /* %s */" % ZAP_GUARD, ""]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="generate the Adreno 630 firmware includes")
-    ap.add_argument("--dir", help="a directory holding a630_gmu.bin, a630_sqe.fw and a630_zap.mbn")
+    ap.add_argument("--dir", help="a directory holding the ZAP files (a630_zap.elf or a630_zap.mbn and a630_zap.mdt, "
+                                  "or a630_zap.mdt with a630_zap.b*); a matching a630_gmu.bin or a630_sqe.fw there is "
+                                  "used too")
     ap.add_argument("--vendor", help="a vendor.img holding /firmware (read with debugfs)")
-    ap.add_argument("--rom", help="a ROM zip, its payload.bin, or a vendor image: the vendor image is taken out first")
+    ap.add_argument("--rom", help="a full OnePlus 6 ROM zip, its payload.bin, or a vendor image: the vendor image is "
+                                  "taken out first")
+    ap.add_argument("--lf", metavar="DIR", help="a linux-firmware checkout or a directory with qcom/a630_gmu.bin and "
+                                               "qcom/a630_sqe.fw: use these instead of downloading them")
     ap.add_argument("--write", action="store_true", help="write drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc")
     ap.add_argument("--force", action="store_true", help="write them even for another revision (the driver will refuse it)")
     args = ap.parse_args(argv[1:])
@@ -188,56 +375,112 @@ def run(args, work):
         print("a630-fw: give one of --dir, --vendor, --rom%s" % ("" if not given else " (not %s)" % " and ".join(given)),
               file=sys.stderr)
         return 1
+    if args.lf and not os.path.isdir(args.lf):
+        print("a630-fw: --lf %s is not a directory" % args.lf, file=sys.stderr)
+        return 1
 
-    missing = []
-    vendor = args.vendor
-    if args.rom:
-        vendor, trouble = vendor_from_rom(args.rom, work)
-        if vendor is None:
+    from_rom = bool(args.vendor or args.rom)
+    if args.dir:
+        if not os.path.isdir(args.dir):
+            print("a630-fw: %s is not a directory" % args.dir, file=sys.stderr)
+            return 1
+        source = args.dir
+    else:
+        vendor = args.vendor
+        if args.rom:
+            vendor, trouble = vendor_from_rom(args.rom, work)
+            if vendor is None:
+                print("a630-fw: %s" % trouble, file=sys.stderr)
+                return 1
+        if not is_ext4(vendor):
+            print("a630-fw: %s is not an ext4 filesystem, so debugfs cannot read it: give the full ROM zip (the full "
+                  "system package, about 2 GB) or its vendor.img, not a raw or compressed image of another kind"
+                  % os.path.basename(vendor), file=sys.stderr)
+            return 1
+        source, trouble = from_vendor(vendor, work)
+        if source is None:
             print("a630-fw: %s" % trouble, file=sys.stderr)
             return 1
-    if vendor:
-        if not is_ext4(vendor):
-            print("a630-fw: %s is not an ext4 filesystem, so debugfs cannot read it: give the ROM's full OTA zip or its "
-                  "vendor.img, not a raw or compressed image of another kind" % os.path.basename(vendor), file=sys.stderr)
-            return 1
-        source, missing = from_vendor(vendor, work)
-        if source is None:
-            print("a630-fw: %s" % missing, file=sys.stderr)
-            return 1
-        if missing:
-            print("a630-fw: the vendor image has no %s under %s" % (", ".join(missing), " or ".join(VENDOR_DIRS)),
-                  file=sys.stderr)
-            return 2
-    else:
-        source = args.dir
+
+    zap, trouble = load_zap(source)
+    if zap is None:
+        if from_rom:
+            print("a630-fw: the vendor image has no ZAP firmware under %s (want a630_zap.elf and a630_zap.mdt, or "
+                  "a630_zap.mdt with a630_zap.b02): %s" % (" or ".join(VENDOR_DIRS), trouble), file=sys.stderr)
+        else:
+            print("a630-fw: %s in %s" % (trouble, source), file=sys.stderr)
+        return 2
+    mbn, mdt, zap_notes = zap
+
+    records = []
+    for key in ("gmu", "sqe"):
+        name, inc, symbol, guard = FILES[key]
+        size_define, size_fallback, sha_define, sha_fallback = PINS[key]
+        size_pin = read_pin(size_define, size_fallback)
+        sha_pin = read_pin(sha_define, sha_fallback)
+        data = None
+        origin = None
+        # a matching file in --dir is used as it is; otherwise GMU and SQE come from linux-firmware
+        if args.dir:
+            candidate = os.path.join(args.dir, name)
+            if os.path.isfile(candidate):
+                candidate_data = read_bytes(candidate)
+                candidate_digest = sha256_bytes(candidate_data)
+                if (size_pin is None or len(candidate_data) == size_pin) and \
+                        (sha_pin is None or candidate_digest == sha_pin):
+                    data, origin = candidate_data, candidate
+        if data is None:
+            if args.lf:
+                candidate = local_lf_file(name, args.lf)
+                if candidate is None:
+                    print("a630-fw: %s is not in %s (looked for qcom/%s and %s)"
+                          % (name, args.lf, name, name), file=sys.stderr)
+                    return 1
+                origin = candidate
+            else:
+                candidate, trouble = download_lf_file(name, work)
+                if candidate is None:
+                    print("a630-fw: %s" % trouble, file=sys.stderr)
+                    return 1
+                origin = "linux-firmware qcom/%s" % name
+            data = read_bytes(candidate)
+        records.append({"name": name, "inc": inc, "symbol": symbol, "guard": guard, "data": data,
+                        "digest": sha256_bytes(data), "origin": origin, "size_pin": size_pin,
+                        "size_define": size_define, "hash_pin": sha_pin, "sha_define": sha_define})
+
+    mbn_size_define, mbn_size_fallback, mbn_sha_define, mbn_sha_fallback = PINS["zap"]
+    mdt_size_define, mdt_size_fallback, _mdt_sha_define, _mdt_sha_fallback = PINS["zap_mdt"]
+    mbn_sha_pin = read_pin(mbn_sha_define, mbn_sha_fallback)
+    if mbn_sha_pin is None:
+        mbn_sha_pin = read_pin("A630_A096_MBN_SHA256", mbn_sha_fallback)
+    zap_origin = "vendor firmware" if from_rom else args.dir
+    records.append({"name": "a630_zap.mbn", "data": mbn, "digest": sha256_bytes(mbn), "origin": zap_origin,
+                    "size_pin": read_pin(mbn_size_define, mbn_size_fallback), "size_define": mbn_size_define,
+                    "hash_pin": mbn_sha_pin, "sha_define": mbn_sha_define})
+    records.append({"name": "a630_zap.mdt", "data": mdt, "digest": sha256_bytes(mdt), "origin": zap_origin,
+                    "size_pin": read_pin(mdt_size_define, mdt_size_fallback), "size_define": mdt_size_define,
+                    "hash_pin": None, "sha_define": None})
 
     ok = True
-    data_of = {}
-    for key, (name, inc, symbol, guard) in FILES.items():
-        path = os.path.join(source, name)
-        if not os.path.isfile(path):
-            print("a630-fw: %s is not there" % path, file=sys.stderr)
-            return 2
-        with open(path, "rb") as f:
-            data = f.read()
-        digest = hashlib.sha256(data).hexdigest()
-        data_of[key] = (name, inc, symbol, guard, data, digest)
-
-        size_pin = read_pin(key, PINS[key][0], None) if PINS[key][0] else None
-        hash_pin = read_pin(key, PINS[key][2], None) if PINS[key][2] else None
-        size_ok = size_pin is None or len(data) == size_pin
-        hash_ok = hash_pin is None or digest == hash_pin
+    for record in records:
+        data = record["data"]
+        size_ok = record["size_pin"] is None or len(data) == record["size_pin"]
+        hash_ok = record["hash_pin"] is None or record["digest"] == record["hash_pin"]
         state = "matches the driver's pin" if size_ok and hash_ok else "another revision"
-        print("a630-fw: %-14s %7d bytes  sha256 %s  %s%s%s" % (
-            name, len(data), digest, state,
-            "" if size_ok else " (the driver wants %s = %d bytes)" % (PINS[key][0], size_pin),
-            "" if hash_ok else " (the driver wants %s)" % PINS[key][2]))
+        why = ""
+        if not size_ok:
+            why += " (the driver wants %s = %d bytes)" % (record["size_define"], record["size_pin"])
+        if not hash_ok:
+            why += " (the driver wants %s)" % record["sha_define"]
+        print("a630-fw: %-14s %7d bytes  sha256 %s  %s%s  [%s]" % (
+            record["name"], len(data), record["digest"], state, why, record["origin"]))
         if not (size_ok and hash_ok):
             ok = False
+    for note in zap_notes:
+        print("a630-fw: note: %s" % note)
 
     if not args.write:
-        print("a630-fw: %s" % ("the three are the pinned firmware; --write makes the includes" if ok
+        print("a630-fw: %s" % ("all files are the pinned firmware; --write makes the includes" if ok
                                else "not the firmware the driver was written against; nothing written"))
         return 0 if ok else 2
 
@@ -246,10 +489,15 @@ def run(args, work):
               file=sys.stderr)
         return 2
 
-    for key in ("gmu", "sqe", "zap"):
-        name, inc, symbol, guard, data, digest = data_of[key]
-        write_include(os.path.join(GPU, inc), symbol, guard, name, data, digest)
-        print("a630-fw: %s -> %s (%d bytes)" % (name, os.path.join("drivers", "gpu", inc), len(data)))
+    for record in records[:2]:
+        dst = os.path.join(GPU, record["inc"])
+        write_include(dst, record["symbol"], record["guard"], record["name"], record["data"], record["digest"])
+        print("a630-fw: %s -> %s (%d bytes)" % (record["name"], os.path.join("drivers", "gpu", record["inc"]),
+                                                len(record["data"])))
+    dst = os.path.join(GPU, ZAP_INC)
+    write_zap_include(dst, mbn, mdt, records[2]["digest"], records[3]["digest"])
+    print("a630-fw: a630_zap.mbn + a630_zap.mdt -> %s (%d + %d bytes)"
+          % (os.path.join("drivers", "gpu", ZAP_INC), len(mbn), len(mdt)))
     return 0
 
 

@@ -103,20 +103,42 @@ picture; `./xl recording` makes a video of a run that had `rec_secs=N` in `XL_CM
 
 ### 8. Why this kernel has no GPU, and how to add it
 
-The Adreno 630 driver includes the GPU's firmware as bytes, and pins one exact revision of it (a size and a SHA-256).
-Those bytes are the phone vendor's, so nothing of them is in the tree and the GitHub build turns the GPU off
-(`FRAGMENTS=nogpu`). A ROM of the phone has them, and the tool takes the vendor image out of the ROM first (a zip's
-`vendor.img`, or the `vendor` partition of its `payload.bin`), with python3 only:
+The Adreno 630 driver includes the GPU's firmware as bytes, and pins the sizes and SHA-256s of the files it was
+written against. The bytes are not in the repository, so the GitHub build turns the GPU off (`FRAGMENTS=nogpu`)
+unless a run asks for them. The firmware has two sources:
+
+- `a630_gmu.bin` and `a630_sqe.fw`: open firmware in linux-firmware. `tools/a630-fw.py` downloads both from
+  kernel.org (or takes them from a local linux-firmware checkout with `--lf DIR`). The driver pins the SQE file's
+  size (34,188 bytes) and SHA-256 (`1c21b527…a90c`); for the GMU it checks the size (32,768 bytes).
+- `a630_zap.mbn` and `a630_zap.mdt`: the phone's signed ZAP shader firmware. These come from the vendor partition of
+  a full OnePlus 6 ROM: `/firmware/a630_zap.elf` and `/firmware/a630_zap.mdt` (some ROMs have `a630_zap.mdt` with
+  `a630_zap.b00/.b01/.b02`; the tool builds the same ELF from those). The ROM's own `a630_gmu.bin` and
+  `a630_sqe.fw` are not used.
+
+Use OnePlus's full system package, OxygenOS 11.1.2.2 for the OnePlus 6: about 2.0 GB (2,107,631,950 bytes), MD5
+`ddd0d5f6a4a25d44e1ba958a16a13298`,
+[OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip](https://otafsg1.h2os.com/patch/amazone2/GLO/OnePlus6Oxygen/OnePlus6Oxygen_22.J.62_GLO_0620_2111252336/OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip).
+Its name has `OTA` in it, but it is the whole ROM: the name has `_all_`, and its `payload.bin` holds every partition as
+a whole image. Do **not** use the incremental update (about 380 MB, `_patch_` in its name): it holds only the changes
+from OxygenOS 11.1.1.1 and gives no image by itself.
 
 ```sh
-tools/a630-fw.py --rom OnePlus6Oxygen_*.zip --write     # the ROM itself, in one step
-tools/payload-dump.py -p vendor -o out/ ROM.zip         # or the image on its own: out/vendor.img
+curl -fL -C - -o OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip \
+  https://otafsg1.h2os.com/patch/amazone2/GLO/OnePlus6Oxygen/OnePlus6Oxygen_22.J.62_GLO_0620_2111252336/OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip
+tools/a630-fw.py --rom OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip --write   # the ROM itself, in one step
+tools/payload-dump.py -p vendor -o out/ OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip   # or out/vendor.img on its own
 tools/a630-fw.py --vendor out/vendor.img --write
 ```
 
-It prints each file's size and SHA-256, and says whether that is the revision the driver checks for. In GitHub:
-**Run workflow** with **rom** ticked and the ROM's URL in the repository secret `HAKIOS_ROM_URL`. The run does the same
-thing, and its log says which part failed when the GPU stays out.
+It prints each file's size, SHA-256 and where it came from, and says whether it matches the driver's pins. For this ROM
+the ZAP is `a630_zap.elf`, 14,256 bytes, SHA-256 `e08cc351…f057` (with its 6,684-byte `a630_zap.mdt`). It writes
+`drivers/gpu/hakios.a630.{gmu,sqe,zap}.inc` only when every pin matches; `--force` writes another revision, which the
+driver refuses at run time. For a machine without network access, `--lf linux-firmware/` reads the two open files from
+a local linux-firmware checkout instead of kernel.org.
+
+In GitHub: **Run workflow** with **rom** ticked and the full package's URL in the repository secret `HAKIOS_ROM_URL`.
+The run downloads the file with `curl` (about 2 GB); the tool fetches the two small linux-firmware files and reads the
+ZAP files from the ROM. Its log says which part failed when the GPU stays out.
 
 ### 9. Back to Android
 
@@ -134,4 +156,7 @@ A long press of the power button (about 15 seconds) also works.
 | `make u-boot` stops on a compiler | no AArch64 GCC: `sudo apt install gcc-aarch64-linux-gnu` |
 | no lock screen after 5 minutes | `./xl log`, the run's log in `logs/`, and `./xl screenshot` for what the screen holds |
 | the phone gets hot | shorter runs: `XL_SECS=120` |
+| the tool says the ROM is an incremental (delta) OTA | that is the update for a phone on 11.1.1.1, not the whole ROM: use the 2.0 GB full system package of step 8 (`_all_` in its name) |
+| the tool says `another revision` | the ZAP files are not the OxygenOS 11.1.2.2 ones: use the full system package of step 8; the tool prints the file's SHA-256 for comparison |
+| the tool cannot fetch linux-firmware | it needs `qcom/a630_gmu.bin` and `qcom/a630_sqe.fw` from kernel.org: use `--lf DIR` with a local linux-firmware checkout |
 | `make doctor` | lists what this computer and this phone are missing |

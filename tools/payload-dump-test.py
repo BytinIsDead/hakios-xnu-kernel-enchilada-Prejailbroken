@@ -204,8 +204,8 @@ def main(argv):
         with open(path, "wb") as f:
             f.write(delta)
         result = run("-p", "vendor", "-o", out, path)
-        check(result.returncode == 2 and "delta" in result.stderr and "SOURCE_COPY" in result.stderr,
-              "a delta OTA says it needs the full ROM", result)
+        check(result.returncode == 2 and "delta" in result.stderr and "SOURCE_COPY" in result.stderr
+              and "_all_" in result.stderr, "a delta OTA says it needs the full ROM", result)
 
         # a manifest hash that does not match the bytes written: no image is left, only a message
         wrong_hash = bytearray(payload.replace(hashlib.sha256(images["vendor"]).digest(), b"\0" * 32, 1))

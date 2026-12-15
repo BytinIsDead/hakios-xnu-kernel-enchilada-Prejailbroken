@@ -16,9 +16,10 @@
 #   - Run workflow with "ipsw" ticked, and the URL of the IPSW in the repository secret HAKIOS_IPSW_URL: the job
 #     curls that file and takes the identity out of it (about 6 GB of the runner's disk; nothing is committed).
 #
-# Not built here: the GPU. The Adreno 630
-# backend and GPUSERVICE are off through configs/nogpu.config, because that driver includes GPU firmware bytes that
-# only your own phone has (drivers/map's "local" lines). This builds the rest of the phone: touch, buttons, UFS.
+# Without "rom" ticked, the GPU is out: the Adreno 630 backend and GPUSERVICE are off through configs/nogpu.config,
+# because that driver includes GPU firmware bytes that are not in the repository (drivers/map's "local" lines).
+# A run with "rom" ticked takes the phone's ZAP firmware from the ROM in HAKIOS_ROM_URL and the open GMU and SQE
+# firmware from linux-firmware, and builds with the GPU. A push builds the rest of the phone: touch, buttons, UFS.
 #
 # Another phone: change DEVICE below to its directory under devices/ (the name of its NAME_defconfig).
 name: build
@@ -34,7 +35,7 @@ on:
         type: boolean
         default: false
       rom:
-        description: 'Download the OnePlus 6 ROM in HAKIOS_ROM_URL, take the A630 firmware out of it and build with the GPU'
+        description: 'Download the OnePlus 6 full ROM in HAKIOS_ROM_URL, take the A630 ZAP firmware from it (GMU and SQE come from linux-firmware) and build with the GPU'
         type: boolean
         default: false
   push:
@@ -119,11 +120,12 @@ jobs:
           fi
           ls -d "$THEOS/sdks/iPhoneOS16.5.sdk" "$THEOS/toolchain/linux/iphone/bin/ld"
 
-      # The a630 driver includes the GPU's GMU, SQE and ZAP firmware as C arrays, and those bytes are a phone
-      # vendor's; the driver pins the revision it was written against (size and SHA-256, drivers/gpu/hakios.a630.alpha09*).
-      # So they are made here only when a run asks for it, from the ROM whose URL is in the repository secret
-      # HAKIOS_ROM_URL (a vendor.img, or a ROM zip with one, or a ROM zip with payload.bin). A firmware of another
-      # revision is reported and the build goes on without the GPU (continue-on-error: a bad ROM breaks nothing).
+      # The a630 driver includes the GPU's GMU, SQE and ZAP firmware as C arrays; the driver pins the revision it was
+      # written against (size and SHA-256, drivers/gpu/hakios.a630.alpha09*). tools/a630-fw.py gets the open GMU and
+      # SQE files from linux-firmware (kernel.org) and the phone's signed ZAP files from the ROM whose URL is in the
+      # repository secret HAKIOS_ROM_URL (a vendor.img, or a ROM zip with one, or a ROM zip with payload.bin).
+      # So they are made here only when a run asks for it. A firmware of another revision is reported and the build
+      # goes on without the GPU (continue-on-error: a bad ROM breaks nothing).
       - name: The GPU firmware, when asked for (HAKIOS_ROM_URL)
         id: firmware
         continue-on-error: true
@@ -144,14 +146,15 @@ jobs:
           ls -l "$RUNNER_TEMP/rom"
           echo "the download is: $(file -b "$RUNNER_TEMP/rom")"
           # --rom takes the vendor image out of whatever the URL gave (a zip's vendor.img, a payload.bin, the image
-          # itself) and reads /firmware out of it, all with python3: no Go toolchain, no download of a third-party
-          # binary, and a message that says which step failed.
-          # exit 0 only when the three files are the revision the driver checks for; then the kernel is built with A630
+          # itself), reads the ZAP files out of /firmware (a630_zap.elf + a630_zap.mdt, or .mdt + .b*), and fetches
+          # a630_gmu.bin and a630_sqe.fw from linux-firmware. All of it is python3, with no Go toolchain and no
+          # third-party binary, and a message that says which step failed.
+          # exit 0 only when the files are the revision the driver checks for; then the kernel is built with A630
           if python3 tools/a630-fw.py --rom "$RUNNER_TEMP/rom" --write; then
             echo "A630=1" >> "$GITHUB_ENV"
             echo 'the firmware matches: the kernel is built with the Adreno 630'
           else
-            echo '::warning::the firmware was not written: the lines above say why (no such partition, not an image, or another revision). The GPU stays out.'
+            echo '::warning::the firmware was not written: the lines above say why (no such partition, not an image, another revision, or linux-firmware could not be fetched). The GPU stays out.'
           fi
 
       - name: The phone's configuration (.config)

@@ -282,7 +282,9 @@ def extract(payload, part, out_path):
     if part.delta():
         first = next(op for op in part.operations if op.type in DELTA)
         raise Unsupported("%s: %s, which copies from the phone's own images: this is an incremental (delta) OTA, and "
-                          "it needs those images (the full ROM has a REPLACE-only payload)" % (part.name, first.where()))
+                          "it needs those images. Use the full ROM: the full system package is about 2 GB and its "
+                          "name has _all_; an incremental update is about 380 MB, has _patch_ in its name, and "
+                          "gives no image by itself" % (part.name, first.where()))
     block = payload.block_size
     digest = hashlib.sha256()
     part_path = out_path + ".part"       # written, checked, and only then given its name: a failure leaves no image
