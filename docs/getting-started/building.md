@@ -43,10 +43,11 @@ Actions tab → **build** → **Run workflow** (or push to the branch it names).
 result as the artifact **hakios-kernel**: open the run, Actions' artifacts, download it. That is the same file `make
 kernel` leaves at the top of the tree, so put it there and `xl` takes it.
 
-Two boxes in **Run workflow** bring in what the repository does not carry, each from a URL of yours, stored as a
-repository secret: **ipsw** (`HAKIOS_IPSW_URL`, for the loader's identity) and **rom** (`HAKIOS_ROM_URL`, for the GPU's
-firmware). Unticked, nothing is downloaded. The **rom** box does on the runner what `tools/a630-fw.py --rom ROM.zip
---write` does on your machine, and a **rom** that gives no firmware fails the run: [OnePlus 6](oneplus6.md#8-why-this-kernel-has-no-gpu-and-how-to-add-it).
+Two boxes in **Run workflow** bring in what the repository does not carry: **ipsw** (`HAKIOS_IPSW_URL` repository
+secret, for the loader's identity) and **rom** (`HAKIOS_ROM_URL` repository secret, or the OxygenOS 11.1.2.2 full
+package when that secret is empty, for the GPU's firmware). Unticked, nothing is downloaded. The **rom** box does on the
+runner what `tools/a630-fw.py --rom ROM.zip --write` does on your machine, and a **rom** that gives no firmware fails the
+run: [OnePlus 6](oneplus6.md#8-why-this-kernel-has-no-gpu-and-how-to-add-it).
 
 The loader is built there too, as the artifact **loader.efi**. Its `xnuloader/identity.h` comes from the device tree of
 your own IPSW, and nothing of Apple's is downloaded, so without that header the job builds the placeholder loader (the

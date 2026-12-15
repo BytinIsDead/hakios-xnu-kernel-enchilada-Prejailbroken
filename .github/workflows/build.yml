@@ -18,8 +18,9 @@
 #
 # Without "rom" ticked, the GPU is out: the Adreno 630 backend and GPUSERVICE are off through configs/nogpu.config,
 # because that driver includes GPU firmware bytes that are not in the repository (drivers/map's "local" lines).
-# A run with "rom" ticked takes the phone's ZAP firmware from the ROM in HAKIOS_ROM_URL and the open GMU and SQE
-# firmware from linux-firmware, and builds with the GPU. A push builds the rest of the phone: touch, buttons, UFS.
+# A run with "rom" ticked takes the phone's ZAP firmware from the full OnePlus 6 ROM in HAKIOS_ROM_URL (or, when
+# that secret is empty, from OxygenOS 11.1.2.2 on OnePlus's update server) and the open GMU and SQE firmware from
+# linux-firmware, and builds with the GPU. A push builds the rest of the phone: touch, buttons, UFS.
 #
 # Another phone: change DEVICE below to its directory under devices/ (the name of its NAME_defconfig).
 name: build
@@ -27,7 +28,8 @@ name: build
 on:
   # Actions tab -> build -> Run workflow. "ipsw" downloads the IPSW whose URL is in the repository secret
   # HAKIOS_IPSW_URL (Settings -> Secrets and variables -> Actions) and takes the loader's identity from it; unticked,
-  # or with no such secret, nothing is downloaded and the loader is the placeholder one.
+  # or with no such secret, nothing is downloaded and the loader is the placeholder one. "rom" takes the A630
+  # firmware from the full ROM in HAKIOS_ROM_URL; if that secret is empty, it uses the OxygenOS 11.1.2.2 full package.
   workflow_dispatch:
     inputs:
       ipsw:
@@ -35,7 +37,7 @@ on:
         type: boolean
         default: false
       rom:
-        description: 'Download the OnePlus 6 full ROM in HAKIOS_ROM_URL, take the A630 ZAP firmware from it (GMU and SQE come from linux-firmware) and build with the GPU'
+        description: 'Download the OnePlus 6 full ROM (HAKIOS_ROM_URL, or OxygenOS 11.1.2.2 when the secret is empty), take the A630 ZAP firmware from it (GMU and SQE come from linux-firmware) and build with the GPU'
         type: boolean
         default: false
   push:
@@ -124,16 +126,16 @@ jobs:
 
       # The a630 driver includes the GPU's GMU, SQE and ZAP firmware as C arrays; the driver pins the revision it was
       # written against (size and SHA-256, drivers/gpu/hakios.a630.alpha09*). tools/a630-fw.py gets the open GMU and
-      # SQE files from linux-firmware (kernel.org) and the phone's signed ZAP files from the ROM whose URL is in the
-      # repository secret HAKIOS_ROM_URL (a vendor.img, or a ROM zip with one, or a ROM zip with payload.bin).
-      # So they are made here only when a run asks for it. A firmware of another revision is reported and the build
-      # goes on without the GPU (continue-on-error: a bad ROM breaks nothing).
-      - name: The GPU firmware, when asked for (HAKIOS_ROM_URL)
+      # SQE files from linux-firmware (kernel.org) and the phone's signed ZAP files from the ROM at HAKIOS_ROM_URL,
+      # or the OxygenOS 11.1.2.2 full package URL when that secret is empty (a vendor.img, or a ROM zip with one, or a
+      # ROM zip with payload.bin). So they are made here only when a run asks for it. A firmware of another revision is
+      # reported and the build goes on without the GPU (continue-on-error: a bad ROM breaks nothing).
+      - name: The GPU firmware, when asked for (rom)
         id: firmware
         continue-on-error: true
         env:
-          ROM_URL: https://otafsg1.h2os.com/patch/amazone2/GLO/OnePlus6Oxygen/OnePlus6Oxygen_22.J.62_GLO_0620_2111252336/OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip
-          WANT: 'true'
+          ROM_URL: ${{ secrets.HAKIOS_ROM_URL }}
+          WANT: ${{ inputs.rom }}
         run: |
           set -eu
           if [ "$WANT" != "true" ]; then
@@ -141,8 +143,8 @@ jobs:
             exit 0
           fi
           if [ -z "${ROM_URL:-}" ]; then
-            echo '::warning::"rom" is ticked but the repository secret HAKIOS_ROM_URL is empty: the GPU stays out'
-            exit 0
+            ROM_URL='https://otafsg1.h2os.com/patch/amazone2/GLO/OnePlus6Oxygen/OnePlus6Oxygen_22.J.62_GLO_0620_2111252336/OnePlus6Oxygen_22.J.62_OTA_0620_all_2111252336_14afec75dd6fa.zip'
+            echo 'HAKIOS_ROM_URL is empty: using the OxygenOS 11.1.2.2 full system package'
           fi
           curl -fL --retry 3 --retry-delay 5 -C - -o "$RUNNER_TEMP/rom" "$ROM_URL"
           ls -l "$RUNNER_TEMP/rom"
@@ -157,6 +159,7 @@ jobs:
             echo 'the firmware matches: the kernel is built with the Adreno 630'
           else
             echo '::warning::the firmware was not written: the lines above say why (no such partition, not an image, another revision, or linux-firmware could not be fetched). The GPU stays out.'
+            exit 1
           fi
 
       - name: The phone's configuration (.config)

@@ -141,9 +141,10 @@ matches; `--force` writes another revision, which the driver refuses at run time
 With `--dir DIR` the tool takes the ZAP files from DIR and a matching `a630_gmu.bin` or `a630_sqe.fw` there if present
 (so a full local folder works without network); a ROM or vendor image always uses linux-firmware's GMU and SQE.
 
-In GitHub: **Run workflow** with **rom** ticked and the full package's URL in the repository secret `HAKIOS_ROM_URL`.
-The run downloads the file with `curl` (about 2 GB); the tool fetches the two small linux-firmware files and reads the
-ZAP files from the ROM. Its log says which part failed when the GPU stays out.
+In GitHub: **Run workflow** with **rom** ticked. The run downloads the full package with `curl` (about 2 GB): it uses
+the URL in the repository secret `HAKIOS_ROM_URL` if that is set, and OxygenOS 11.1.2.2's URL above if the secret is
+empty. The tool fetches the two small linux-firmware files and reads the ZAP files from the ROM. Its log says which part
+failed when the GPU stays out.
 
 ### 9. Back to Android
 
